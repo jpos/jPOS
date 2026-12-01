@@ -523,4 +523,109 @@ public class CheckFieldsTest implements TransactionConstants {
         assertEquals("000000000001", ctx.get(ContextConstants.ORIGINAL_STAN.toString()));
         assertEquals(now.getTime()/1000, ((Date) ctx.get(ContextConstants.ORIGINAL_TIMESTAMP.toString())).getTime()/1000);
     }
+    private Context prepareWith (ISOMsg m) {
+        Context ctx = new Context();
+        ctx.put(ContextConstants.REQUEST.toString(), m);
+        prepare(1L, ctx);
+        return ctx;
+    }
+
+    private static void assertInvalidField (Context ctx, String field) {
+        Result rc = ctx.getResult();
+        assertTrue(rc.hasFailures(), field);
+        assertEquals(1, rc.failureList().size(), rc.failureList().toString());
+        assertEquals(CMF.INVALID_FIELD, rc.failure().getIrc());
+        assertEquals(field, rc.failure().getMessage());
+    }
+
+    @Test
+    public void testFieldPattern () {
+        cfg.put("mandatory", "42");
+        cfg.put("pattern.42", "[0-9A-Z ]{15}");
+        ISOMsg m = new ISOMsg();
+        m.set(42, "MERCHANT 000001");
+        assertFalse(prepareWith(m).getResult().hasFailures());
+
+        m.set(42, "merchant-000001");
+        assertInvalidField(prepareWith(m), "42");
+
+        m.set(42, "MERCHANT 000001X"); // whole value must match
+        assertInvalidField(prepareWith(m), "42");
+    }
+
+    @Test
+    public void testSubfieldPattern () {
+        cfg.put("optional", "43 43.1 43.2");
+        cfg.put("pattern.43.1", "[A-Za-z ]+");
+        ISOMsg m = new ISOMsg();
+        m.set("43.1", "ACME STORE");
+        m.set("43.2", "Montevideo 1");
+        assertFalse(prepareWith(m).getResult().hasFailures());
+
+        m.set("43.1", "ACME\u0000STORE");
+        assertInvalidField(prepareWith(m), "43.1");
+    }
+
+    @Test
+    public void testPatternOnAbsentOptionalField () {
+        cfg.put("mandatory", "11");
+        cfg.put("optional", "42 43.1");
+        cfg.put("pattern.42", "[0-9]{15}");
+        cfg.put("pattern.43.1", "[A-Z]+");
+        cfg.put("printable", "42 43");
+        ISOMsg m = new ISOMsg();
+        m.set(11, "000001");
+        assertFalse(prepareWith(m).getResult().hasFailures());
+    }
+
+    @Test
+    public void testPrintable () {
+        cfg.put("optional", "41 42 43");
+        cfg.put("printable", "41, 42 43");
+        String[] bad = { "\u0000", "\t", "\n", "\u007F", "\u0085" };
+        for (String field : new String[] { "41", "42", "43" }) {
+            for (String c : bad) {
+                ISOMsg m = new ISOMsg();
+                m.set(field, "AB" + c + "CD");
+                Context ctx = prepareWith(m);
+                assertInvalidField(ctx, field);
+            }
+        }
+        ISOMsg m = new ISOMsg();
+        m.set(41, "TERM 001");
+        m.set(42, "MERCHANT-1 #$%~");
+        m.set(43, "Caf\u00e9 Espa\u00f1a \u00c1\u00fc\u00df Montevideo UY");
+        assertFalse(prepareWith(m).getResult().hasFailures());
+    }
+
+    @Test
+    public void testTidAndMidRejectTab () {
+        cfg.put("mandatory", "TID");
+        ISOMsg m = new ISOMsg();
+        m.set(41, "0001\t");
+        Context ctx = prepareWith(m);
+        assertEquals(CMF.INVALID_FIELD, ctx.getResult().failure().getIrc());
+
+        cfg.put("mandatory", "MID");
+        m = new ISOMsg();
+        m.set(42, "000000001\t");
+        ctx = prepareWith(m);
+        assertEquals(CMF.INVALID_FIELD, ctx.getResult().failure().getIrc());
+    }
+
+    @Test
+    public void testTidAndMidKeepLengthLimits () {
+        cfg.put("mandatory", "MID, TID");
+        ISOMsg m = new ISOMsg();
+        m.set(41, "12345678901234567");
+        m.set(42, "1234567890123456");
+        assertEquals(2, prepareWith(m).getResult().failureList().size());
+    }
+
+    @Test
+    public void testBadPatternRejectedAtConfiguration () {
+        cfg.put("pattern.42", "[0-9");
+        ConfigurationException e = assertThrows(ConfigurationException.class, () -> cf.setConfiguration(cfg));
+        assertTrue(e.getMessage().contains("pattern.42"), e.getMessage());
+    }
 }
