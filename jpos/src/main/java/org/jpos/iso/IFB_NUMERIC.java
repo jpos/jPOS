@@ -28,7 +28,7 @@ package org.jpos.iso;
 public class IFB_NUMERIC extends ISOStringFieldPackager {
     /** Default constructor. */
     public IFB_NUMERIC() {
-        super(LeftPadder.ZERO_PADDER, BCDInterpreter.RIGHT_PADDED, NullPrefixer.INSTANCE);
+        super(LeftPadder.ZERO_PADDER, DigitsOnly.RIGHT_PADDED, NullPrefixer.INSTANCE);
     }
     /**
      * Constructs a packager with the given length and description.
@@ -38,14 +38,50 @@ public class IFB_NUMERIC extends ISOStringFieldPackager {
      */
     public IFB_NUMERIC(int len, String description, boolean isLeftPadded) {
         super(len, description, LeftPadder.ZERO_PADDER,
-                isLeftPadded ? BCDInterpreter.LEFT_PADDED : BCDInterpreter.RIGHT_PADDED,
+                isLeftPadded ? DigitsOnly.LEFT_PADDED : DigitsOnly.RIGHT_PADDED,
                 NullPrefixer.INSTANCE);
     }
 
     /** Must override ISOFieldPackager method to set the Interpreter correctly */
     public void setPad(boolean pad)
     {
-        setInterpreter(pad ? BCDInterpreter.LEFT_PADDED : BCDInterpreter.RIGHT_PADDED);
+        setInterpreter(pad ? DigitsOnly.LEFT_PADDED : DigitsOnly.RIGHT_PADDED);
         this.pad = pad;
+    }
+
+    /**
+     * BCD interpreter that rejects nibbles above 9 on unpack. Padding nibbles
+     * are not part of the uninterpreted value and are not checked.
+     */
+    private static final class DigitsOnly implements Interpreter {
+        static final DigitsOnly LEFT_PADDED = new DigitsOnly(BCDInterpreter.LEFT_PADDED);
+        static final DigitsOnly RIGHT_PADDED = new DigitsOnly(BCDInterpreter.RIGHT_PADDED);
+
+        private final BCDInterpreter bcd;
+
+        private DigitsOnly(BCDInterpreter bcd) {
+            this.bcd = bcd;
+        }
+
+        @Override
+        public void interpret(String data, byte[] b, int offset) {
+            bcd.interpret(data, b, offset);
+        }
+
+        @Override
+        public String uninterpret(byte[] rawData, int offset, int length) throws ISOException {
+            String s = bcd.uninterpret(rawData, offset, length);
+            for (int i = 0; i < s.length(); i++) {
+                char c = s.charAt(i);
+                if (c < '0' || c > '9')
+                    throw new ISOException("Invalid BCD digit at position " + i);
+            }
+            return s;
+        }
+
+        @Override
+        public int getPackedLength(int nDataUnits) {
+            return bcd.getPackedLength(nDataUnits);
+        }
     }
 }
