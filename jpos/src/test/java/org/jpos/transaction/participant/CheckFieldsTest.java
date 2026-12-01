@@ -23,6 +23,11 @@ import org.jpos.core.Configuration;
 import org.jpos.core.ConfigurationException;
 import org.jpos.core.SimpleConfiguration;
 import org.jpos.iso.ISOAmount;
+import org.jpos.iso.ISOBinaryField;
+import org.jpos.iso.ISODataset;
+import org.jpos.iso.ISODatasetField;
+import org.jpos.iso.ISOUtil;
+import org.jpos.iso.packager.GenericPackager;
 import org.jpos.iso.ISODate;
 import org.jpos.iso.ISOException;
 import org.jpos.iso.ISOMsg;
@@ -37,6 +42,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
 import java.util.Date;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -627,5 +633,180 @@ public class CheckFieldsTest implements TransactionConstants {
         cfg.put("pattern.42", "[0-9");
         ConfigurationException e = assertThrows(ConfigurationException.class, () -> cf.setConfiguration(cfg));
         assertTrue(e.getMessage().contains("pattern.42"), e.getMessage());
+    }
+    // DE-43 dataset paths in cmfv3: TLV dataset 0x01 (0x80 name, 0x82 city) and DBM dataset 0x71 (2 name, 4 city)
+    private static final String TLV_NAME = "43.0x01.0x80";
+    private static final String TLV_CITY = "43.0x01.0x82";
+    private static final String DBM_NAME = "43.0x71.2";
+    private static final String DBM_CITY = "43.0x71.4";
+    private static final String[] CONTROLS = { "\u0000", "\t", "\n", "\u007F", "\u0085" };
+
+    private static ISOMsg cmf (String packagerConfig) throws ISOException {
+        ISOMsg m = new ISOMsg("2100");
+        m.setPackager(new GenericPackager(packagerConfig));
+        return m;
+    }
+
+    private static ISOMsg cmfv3 () throws ISOException {
+        return cmf("jar:packager/cmfv3.xml");
+    }
+
+    private static byte[] latin1 (String s) {
+        return s.getBytes(StandardCharsets.ISO_8859_1);
+    }
+
+    /** Packs and unpacks {@code m} with its own packager, as a station would receive it. */
+    private static ISOMsg wire (ISOMsg m) throws ISOException {
+        byte[] b = m.pack();
+        ISOMsg u = new ISOMsg();
+        u.setPackager(m.getPackager());
+        u.unpack(b);
+        return u;
+    }
+
+    private static ISOMsg de43 (String name, String city) throws ISOException {
+        ISOMsg m = cmfv3();
+        m.set(TLV_NAME, latin1(name));
+        m.set(TLV_CITY, latin1(city));
+        m.set(DBM_NAME, name);
+        m.set(DBM_CITY, city);
+        return wire(m);
+    }
+
+    @Test
+    public void testDatasetElementsPrintable () throws ISOException {
+        cfg.put("optional", "43");
+        cfg.put("printable", String.join(" ", TLV_NAME, TLV_CITY, DBM_NAME, DBM_CITY));
+        assertFalse(prepareWith(de43("ACME MARKET", "MONTEVIDEO")).getResult().hasFailures());
+        assertFalse(prepareWith(de43("CAFÉ", "Montevideo")).getResult().hasFailures());
+        for (String c : CONTROLS) {
+            for (String path : new String[] { TLV_NAME, DBM_NAME }) {
+                ISOMsg m = de43("ACME MARKET", "MONTEVIDEO");
+                ISOMsg bad = cmfv3();
+                bad.set(TLV_NAME, latin1(path.equals(TLV_NAME) ? "AC" + c + "ME" : "ACME"));
+                bad.set(TLV_CITY, latin1(m.findValue(DBM_CITY).orElseThrow().toString()));
+                bad.set(DBM_NAME, path.equals(DBM_NAME) ? "AC" + c + "ME" : "ACME");
+                bad.set(DBM_CITY, "MONTEVIDEO");
+                assertInvalidField(prepareWith(wire(bad)), path);
+            }
+            for (String path : new String[] { TLV_CITY, DBM_CITY }) {
+                ISOMsg bad = cmfv3();
+                bad.set(TLV_NAME, latin1("ACME"));
+                bad.set(TLV_CITY, latin1(path.equals(TLV_CITY) ? "MONTE" + c + "VIDEO" : "MONTEVIDEO"));
+                bad.set(DBM_NAME, "ACME");
+                bad.set(DBM_CITY, path.equals(DBM_CITY) ? "MONTE" + c + "VIDEO" : "MONTEVIDEO");
+                assertInvalidField(prepareWith(wire(bad)), path);
+            }
+        }
+    }
+
+    @Test
+    public void testWholeDatasetFieldPrintable () throws ISOException {
+        cfg.put("optional", "43");
+        cfg.put("printable", "43");
+        assertFalse(prepareWith(de43("CAFÉ", "Montevideo")).getResult().hasFailures());
+        for (String c : CONTROLS) {
+            assertInvalidField(prepareWith(de43("AC" + c + "ME", "MONTEVIDEO")), "43");
+            ISOMsg dbmOnly = cmfv3();
+            dbmOnly.set(DBM_CITY, "MONTE" + c + "VIDEO");
+            assertInvalidField(prepareWith(wire(dbmOnly)), "43");
+        }
+    }
+
+    @Test
+    public void testLegacyCompositePrintable () throws ISOException {
+        cfg.put("optional", "43");
+        cfg.put("printable", "43 43.2 43.4");
+        ISOMsg m = cmf("jar:packager/cmf.xml");
+        m.set("43.2", "CAFÉ");
+        m.set("43.4", "Montevideo");
+        assertFalse(prepareWith(wire(m)).getResult().hasFailures());
+
+        cfg.put("printable", "43.4");
+        m.set("43.4", "Monte\u0000video");
+        assertInvalidField(prepareWith(wire(m)), "43.4");
+
+        cfg.put("printable", "43");
+        assertInvalidField(prepareWith(wire(m)), "43");
+    }
+
+    @Test
+    public void testDatasetElementPattern () throws ISOException {
+        cfg.put("optional", "43");
+        cfg.put("pattern." + TLV_CITY, "[A-Z ]{1,13}");
+        cfg.put("pattern." + DBM_CITY, "[A-Z ]{1,13}");
+        assertFalse(prepareWith(de43("ACME", "MONTEVIDEO")).getResult().hasFailures());
+
+        ISOMsg tlvBad = cmfv3();
+        tlvBad.set(TLV_CITY, latin1("Montevideo"));
+        assertInvalidField(prepareWith(wire(tlvBad)), TLV_CITY);
+
+        ISOMsg dbmBad = cmfv3();
+        dbmBad.set(DBM_CITY, "MONTEVIDEO URUGUAY"); // whole value must match
+        assertInvalidField(prepareWith(wire(dbmBad)), DBM_CITY);
+    }
+
+    @Test
+    public void testRepeatedDatasetElement () throws ISOException {
+        cfg.put("optional", "43");
+        cfg.put("printable", TLV_NAME);
+        ISOMsg m = cmfv3();
+        m.set(TLV_NAME, latin1("ACME"));
+        ISODataset tlv = (ISODataset) ((ISODatasetField) m.getComponent(43)).getDataset(0x01);
+        tlv.addElement(0x80, new ISOBinaryField(0x80, latin1("AC\u0000ME")), false);
+        ISOMsg u = wire(m);
+        assertEquals(2, u.findDatasetElements(TLV_NAME).size());
+        assertInvalidField(prepareWith(u), TLV_NAME);
+    }
+
+    @Test
+    public void testConstructedElementFailsClosed () throws ISOException {
+        cfg.put("optional", "43");
+        cfg.put("printable", "43");
+        ISOMsg m = cmfv3();
+        m.set(TLV_NAME, latin1("ACME"));
+        m.set("43.0x01.0xA0", ISOUtil.hex2byte("8003414243")); // constructed, child 0x80 "ABC"
+        ISOMsg u = wire(m);
+        assertTrue(u.findDatasetElements("43.0x01.0xA0").get(0).isConstructed());
+        assertInvalidField(prepareWith(u), "43");
+
+        cfg.put("printable", "");
+        cfg.put("pattern.43.0x01.0xA0", ".*");
+        assertInvalidField(prepareWith(u), "43.0x01.0xA0");
+
+        // primitive siblings are still checked normally
+        cfg = new SimpleConfiguration();
+        cfg.put("optional", "43");
+        cfg.put("printable", TLV_NAME);
+        assertFalse(prepareWith(u).getResult().hasFailures());
+    }
+
+    @Test
+    public void testAbsentDatasetFieldPasses () throws ISOException {
+        cfg.put("mandatory", "11");
+        cfg.put("optional", "43");
+        cfg.put("printable", "43 " + TLV_NAME + " " + DBM_NAME);
+        cfg.put("pattern." + DBM_CITY, "[A-Z]+");
+        ISOMsg m = cmfv3();
+        m.set(11, "000000000001");
+        assertFalse(prepareWith(wire(m)).getResult().hasFailures());
+
+        // DE-43 present, addressed element absent
+        ISOMsg other = cmfv3();
+        other.set(11, "000000000001");
+        other.set(TLV_CITY, latin1("MONTEVIDEO"));
+        assertFalse(prepareWith(wire(other)).getResult().hasFailures());
+    }
+
+    @Test
+    public void testMalformedPathsRejectedAtConfiguration () {
+        cfg.put("printable", "43.0x7G.2");
+        ConfigurationException e = assertThrows(ConfigurationException.class, () -> cf.setConfiguration(cfg));
+        assertTrue(e.getMessage().contains("printable"), e.getMessage());
+
+        cfg.put("printable", "");
+        cfg.put("pattern.43..2", ".*");
+        e = assertThrows(ConfigurationException.class, () -> cf.setConfiguration(cfg));
+        assertTrue(e.getMessage().contains("pattern.43..2"), e.getMessage());
     }
 }

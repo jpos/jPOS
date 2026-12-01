@@ -29,6 +29,7 @@ import java.util.HashSet;
 import java.util.StringTokenizer;
 import java.util.TreeMap;
 import java.io.Serializable;
+import java.nio.charset.StandardCharsets;
 import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
 
@@ -75,13 +76,36 @@ import static org.jpos.transaction.ContextConstants.*;
  *       C0 and C1 control characters and DEL are rejected; Latin-1 and other non-control
  *       letters are accepted.</li>
  * </ul>
- * A value that fails either check, or a present field that has no String value (such as a
- * composite field), fails the transaction with {@link CMF#INVALID_FIELD}; the failure message
- * names the field but not its value. Binary fields are checked against their hexadecimal
- * representation. These properties do not declare fields, so a field checked here must still
- * appear in {@code mandatory} or {@code optional} unless {@code allow-extra-fields} is set.
- * Patterns are compiled at configuration time; an invalid regular expression is rejected with
- * a {@link ConfigurationException} naming the property.
+ * A value that fails either check fails the transaction with {@link CMF#INVALID_FIELD}; the
+ * failure message names the configured path but not the value. Binary fields and subfields are
+ * checked against their hexadecimal representation. These properties do not declare fields, so
+ * a field checked here must still appear in {@code mandatory} or {@code optional} unless
+ * {@code allow-extra-fields} is set. Patterns and paths are validated at configuration time; an
+ * invalid regular expression or a malformed path is rejected with a
+ * {@link ConfigurationException} naming the property.
+ *
+ * <p><b>Composite and dataset fields.</b> A path may address a dataset element of an
+ * {@link ISODatasetField}, with the path grammar of {@link ISOMsg#findDatasetElements(String)}:
+ * dataset identifier, then element identifier, for a field with a dataset envelope. In
+ * {@code cmfv3.xml}, DE-43 (card acceptor name/location) is such a field, for example
+ * {@code 43.0x71.2} (name) and {@code 43.0x71.4} (city) in DBM dataset {@code 0x71}, or
+ * {@code 43.0x01.0x80} in TLV dataset {@code 0x01}. In the legacy {@code cmf.xml}, DE-43 is a
+ * plain composite and its subfields are {@code 43.2}, {@code 43.4}. The rules are:
+ * <ul>
+ *   <li>Every occurrence of a repeated dataset element is checked.</li>
+ *   <li>A dataset element value that is binary (any TLV element, or a DBM element with a binary
+ *       packager) carries no charset and is decoded as ISO-8859-1; a DBM element read by a
+ *       character packager is checked as that packager decoded it.</li>
+ *   <li>{@code printable} on a whole composite or dataset field (for example
+ *       {@code printable 43}) checks every leaf: composite subfields as
+ *       {@link ISOMsg#getString(int)} reads them, dataset elements as above.</li>
+ *   <li>A constructed TLV element is never read as text, because its value is the encoding of
+ *       its children: a {@code printable} walk or a {@code pattern.<path>} that reaches one
+ *       fails.</li>
+ *   <li>{@code pattern.<path>} on a whole composite or dataset field fails, as it has no single
+ *       String value.</li>
+ *   <li>An absent field or element is not a failure.</li>
+ * </ul>
  *
  * <p>The {@code TID} and {@code MID} special names accept word characters and the space
  * (up to 16 and 15 characters respectively); tabs, newlines and other whitespace are rejected.
@@ -169,6 +193,21 @@ public class CheckFields implements TransactionParticipant, Configurable {
         }
         contentPatterns = parsePatterns(cfg);
         printableFields = parseFieldList(cfg.getAll("printable"));
+        for (String field : printableFields)
+            validatePath("printable", field);
+    }
+
+    /**
+     * Rejects a malformed field path at configuration time, using the strict path grammar of
+     * {@link ISOMsg#findDatasetElements(String)}, so a typo does not turn into a
+     * {@code SYSTEM_ERROR} on every transaction.
+     */
+    private static void validatePath (String property, String path) throws ConfigurationException {
+        try {
+            new ISOMsg().findDatasetElements(path);
+        } catch (IllegalArgumentException | ISOException e) {
+            throw new ConfigurationException(String.format("invalid property '%s': %s", property, e.getMessage()), e);
+        }
     }
 
     private static Map<String,Pattern> parsePatterns (Configuration cfg) throws ConfigurationException {
@@ -179,6 +218,7 @@ public class CheckFields implements TransactionParticipant, Configurable {
             String field = key.substring(PATTERN_PREFIX.length());
             if (field.isEmpty())
                 throw new ConfigurationException(String.format("invalid property '%s': missing field", key));
+            validatePath(key, field);
             String regex = cfg.get(key, null);
             if (regex == null)
                 throw new ConfigurationException(String.format("invalid property '%s': missing value", key));
@@ -289,27 +329,127 @@ public class CheckFields implements TransactionParticipant, Configurable {
         }
     }
     /**
-     * Applies {@code pattern.<field>} and {@code printable} content checks to the fields present
-     * in the message. Absent fields are left to the presence rules. A present field without a
-     * String value (for example, a composite field) cannot match and fails. The failure message
-     * carries the field only, never its value, which may hold binary data.
+     * Applies {@code pattern.<path>} and {@code printable} content checks to the fields and
+     * dataset elements present in the message. Absent fields and elements are left to the
+     * presence rules. A failure names the configured path only, never the value, which may
+     * hold binary data; each configured path fails at most once.
      */
-    private void assertContent (ISOMsg m, Result rc) {
+    private void assertContent (ISOMsg m, Result rc) throws ISOException {
         for (Map.Entry<String,Pattern> e : contentPatterns.entrySet()) {
-            String field = e.getKey();
-            if (m.hasField(field)) {
-                String s = m.getString(field);
-                if (s == null || !e.getValue().matcher(s).matches())
-                    rc.fail(CMF.INVALID_FIELD, Caller.info(), "%s", field);
-            }
+            String path = e.getKey();
+            if (!matchesPattern(m, path, e.getValue()))
+                rc.fail(CMF.INVALID_FIELD, Caller.info(), "%s", path);
         }
-        for (String field : printableFields) {
-            if (m.hasField(field)) {
-                String s = m.getString(field);
-                if (s == null || !PRINTABLE_PATTERN.matcher(s).matches())
-                    rc.fail(CMF.INVALID_FIELD, Caller.info(), "%s", field);
-            }
+        for (String path : printableFields) {
+            if (!isPrintable(m, path))
+                rc.fail(CMF.INVALID_FIELD, Caller.info(), "%s", path);
         }
+    }
+
+    /**
+     * Whole-value match of a field, subfield or dataset element. Every occurrence of a
+     * dataset element must match. A present field or element without a text value (a
+     * composite, a dataset field, a constructed TLV element) cannot match.
+     */
+    private static boolean matchesPattern (ISOMsg m, String path, Pattern pattern) throws ISOException {
+        List<DatasetElement> elements = m.findDatasetElements(path);
+        if (!elements.isEmpty()) {
+            for (DatasetElement element : elements) {
+                String s = elementText(element);
+                if (s == null || !pattern.matcher(s).matches())
+                    return false;
+            }
+            return true;
+        }
+        if (!m.hasField(path))
+            return true;
+        String s = m.getString(path);
+        return s != null && pattern.matcher(s).matches();
+    }
+
+    /**
+     * Printable check of a field, subfield or dataset element. A composite field or a dataset
+     * field is walked down to its leaves.
+     */
+    private static boolean isPrintable (ISOMsg m, String path) throws ISOException {
+        List<DatasetElement> elements = m.findDatasetElements(path);
+        if (!elements.isEmpty()) {
+            for (DatasetElement element : elements) {
+                if (!isPrintable(element))
+                    return false;
+            }
+            return true;
+        }
+        if (!m.hasField(path))
+            return true;
+        ISOComponent c = m.getComponent(path);
+        if (c instanceof ISOMsg || c instanceof ISODatasetField)
+            return isPrintable(c);
+        String s = m.getString(path);
+        return s != null && isPrintable(s);
+    }
+
+    /**
+     * Walks a composite or dataset field. Composite leaves are read as
+     * {@link ISOMsg#getString(int)} reads them (binary as hexadecimal); bitmaps are skipped.
+     */
+    private static boolean isPrintable (ISOComponent c) throws ISOException {
+        if (c instanceof ISODatasetField field) {
+            for (Dataset dataset : field.getDatasets()) {
+                for (DatasetElement element : dataset.getElements()) {
+                    if (!isPrintable(element))
+                        return false;
+                }
+            }
+            return true;
+        }
+        if (c instanceof ISOMsg composite) {
+            for (Object o : composite.getChildren().entrySet()) {
+                Map.Entry<?,?> entry = (Map.Entry<?,?>) o;
+                ISOComponent child = (ISOComponent) entry.getValue();
+                if (child instanceof ISOBitMap)
+                    continue;
+                if (child instanceof ISOMsg || child instanceof ISODatasetField) {
+                    if (!isPrintable(child))
+                        return false;
+                    continue;
+                }
+                String s = composite.getString((Integer) entry.getKey());
+                if (s == null || !isPrintable(s))
+                    return false;
+            }
+            return true;
+        }
+        return false;
+    }
+
+    private static boolean isPrintable (DatasetElement element) throws ISOException {
+        ISOComponent c = element.getComponent();
+        if (!element.isConstructed() && (c instanceof ISOMsg || c instanceof ISODatasetField))
+            return isPrintable(c);
+        String s = elementText(element);
+        return s != null && isPrintable(s);
+    }
+
+    private static boolean isPrintable (String s) {
+        return PRINTABLE_PATTERN.matcher(s).matches();
+    }
+
+    /**
+     * The text of a dataset element, or {@code null} when it has none. A constructed TLV
+     * element is never read as text: its value is the encoding of its children. Binary
+     * values (TLV elements, binary DBM elements) carry no charset and are decoded as
+     * ISO-8859-1, one character per byte.
+     */
+    private static String elementText (DatasetElement element) throws ISOException {
+        if (element.isConstructed())
+            return null;
+        Object value = element.getValue();
+        if (value instanceof String s)
+            return s;
+        if (value instanceof byte[] b)
+            return new String(b, StandardCharsets.ISO_8859_1);
+        return null;
     }
 
     private void assertNoExtraFields (ISOMsg m, Set validFields, Result rc) {

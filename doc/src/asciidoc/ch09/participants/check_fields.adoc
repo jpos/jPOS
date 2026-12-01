@@ -12,7 +12,7 @@ optional fields present in the context.
 |request   | Name of the ISOMsg to be checked            | `REQUEST` 
 |mandatory | Fields (or special names) that must be present | 
 |optional  | Fields (or special names) that may be present  | 
-|pattern.<field> | Regular expression the whole value of `<field>` must match when present | 
+|pattern.<path> | Regular expression the whole value at `<path>` must match when present | 
 |printable | Fields whose value may contain only printable characters | 
 |allow-extra-fields | Accept fields not listed in `mandatory` or `optional` | `false`
 |========================================================================
@@ -62,11 +62,11 @@ Fields named by number in `mandatory` or `optional` are only checked for presenc
 can be validated with two additional properties. Both apply to fields present in the message;
 an absent field is left to the presence rules.
 
-`pattern.<field>`:: A regular expression the whole field value must match
-(`java.util.regex.Matcher.matches()`). The field may be a subfield path as accepted by
-`ISOMsg.getString(String)`, for example `pattern.43.1`.
+`pattern.<path>`:: A regular expression the whole value must match
+(`java.util.regex.Matcher.matches()`). The path may be a field (`pattern.42`), a subfield
+(`pattern.43.1`) or a dataset element (`pattern.43.0x71.4`, see below).
 
-`printable`:: A space or comma separated list of fields (or subfield paths) that may contain
+`printable`:: A space or comma separated list of fields, subfield or dataset element paths that may contain
 only printable characters: Unicode `\p{Print}` plus the space. C0 and C1 control characters
 (such as NUL, tab, newline or U+0085) and DEL are rejected; Latin-1 and other non-control
 letters are accepted.
@@ -82,13 +82,47 @@ letters are accepted.
 ------------
 
 A value that fails either check fails the transaction with `INVALID_FIELD`. The failure message
-names the field but not its value, which may carry binary data. A present field without a String
-value (such as a composite field) cannot be checked and fails as well; binary fields are checked
-against their hexadecimal representation. These properties do not declare fields, so a checked
-field must still be listed in `mandatory` or `optional` unless `allow-extra-fields` is set.
+names the configured path but not the value, which may carry binary data. Binary fields and
+subfields are checked against their hexadecimal representation. These properties do not declare
+fields, so a checked field must still be listed in `mandatory` or `optional` unless
+`allow-extra-fields` is set.
 
-Patterns are compiled when the participant is configured; an invalid regular expression is
-rejected with a `ConfigurationException` naming the property.
+Patterns and paths are validated when the participant is configured; an invalid regular
+expression or a malformed path is rejected with a `ConfigurationException` naming the property.
+
+===== Composite and dataset fields
+
+DE-43 (card acceptor name/location) shows the two shapes a structured field can take:
+
+* In the legacy `cmf.xml`, DE-43 is a plain composite field. Its subfields are addressed as
+  `43.2` (name), `43.4` (city) and so on.
+* In `cmfv3.xml` (ISO 8583:2003/2023 style), DE-43 is a dataset field (`ISODatasetField`) and
+  carries one or more datasets. A dataset element is addressed with the path grammar of
+  `ISOMsg.findDatasetElements(String)`: field, dataset identifier, element identifier. For
+  example `43.0x71.2` (name) and `43.0x71.4` (city) in DBM dataset `0x71`, or `43.0x01.0x80`
+  and `43.0x01.0x82` in TLV dataset `0x01`.
+
+[source,xml]
+------------
+ <participant class="org.jpos.transaction.participant.CheckFields" logger="Q2">
+   <property name="optional"  value="43" />
+   <property name="printable" value="43" />
+   <property name="pattern.43.0x71.7" value="[A-Z]{3}" />
+ </participant>
+------------
+
+The rules for these fields are:
+
+* Every occurrence of a repeated dataset element is checked.
+* Binary dataset element values (any TLV element, or a DBM element with a binary packager)
+  carry no charset and are decoded as ISO-8859-1. A DBM element read by a character packager is
+  checked as that packager decoded it.
+* `printable` on a whole composite or dataset field (`printable 43`) checks every leaf:
+  composite subfields as `ISOMsg.getString(int)` reads them, dataset elements as above.
+* A constructed TLV element is never read as text, because its value is the encoding of its
+  children. A `printable` walk or a `pattern.<path>` that reaches one fails.
+* `pattern.<path>` on a whole composite or dataset field fails, as it has no single String value.
+* An absent field or element is not a failure, in either shape.
 
 ==== Special names
 
