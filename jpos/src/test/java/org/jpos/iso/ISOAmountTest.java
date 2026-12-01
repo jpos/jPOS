@@ -20,6 +20,7 @@ package org.jpos.iso;
 
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.Mockito.mock;
 
@@ -36,6 +37,8 @@ import java.math.BigDecimal;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 public class ISOAmountTest {
     ISOAmount iSOAmount;
@@ -196,7 +199,56 @@ public class ISOAmountTest {
             iSOAmount.setValue("X23456789012");
             fail("expected exception");
         } catch (ISOException e) {
-            assertThat(e.getMessage(), is("For input string: \"X23\""));
+            assertThat(e.getMessage(), is("ISOAmount invalid value: non-digit character at position 0"));
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "840200000001E5",    // exponent, would read as 1000
+        "840200000001e5",
+        "84020000000.155",   // decimal point
+        "+84200000000155",   // sign in currency code
+        "8402+00000000155",  // sign in amount
+        "84020000000-155",
+        " 840200000000155",
+        "8402000000 00155",
+        "8402١٢٣000000000" // Arabic-Indic digits
+    })
+    public void testSetValueRejectsNonDigits(String value) {
+        ISOAmount a = new ISOAmount(4);
+        assertThrows(ISOException.class, () -> a.setValue(value));
+    }
+
+    @Test
+    public void testSetValueDigitsOnly() throws ISOException {
+        ISOAmount a = new ISOAmount(4);
+        a.setValue("840200000000155");
+        assertThat(a.getCurrencyCode(), is(840));
+        assertThat(a.getAmount(), is(new BigDecimal("1.55")));
+        assertThat(a.getAmount().scale(), is(2));
+    }
+
+    @Test
+    public void testBCDExponentNibbleRejected() {
+        IFB_AMOUNT2003 p = new IFB_AMOUNT2003();
+        p.setLength(16);
+        p.setPad(true);
+        ISOComponent c = p.createComponent(4);
+        byte[] b = ISOUtil.hex2byte("84020000000001E5");
+        assertThrows(ISOException.class, () -> p.unpack(c, b, 0));
+    }
+
+    @Test
+    public void testReadExternalRejectsNonDigits() throws IOException {
+        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+        try (ObjectOutputStream out = new ObjectOutputStream(baos)) {
+            out.writeShort(4);
+            out.writeUTF("840200000001E5");
+        }
+        ISOAmount a = new ISOAmount();
+        try (ObjectInputStream in = new ObjectInputStream(new ByteArrayInputStream(baos.toByteArray()))) {
+            assertThrows(IOException.class, () -> a.readExternal(in));
         }
     }
 

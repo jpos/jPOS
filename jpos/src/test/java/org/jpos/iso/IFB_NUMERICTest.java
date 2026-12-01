@@ -19,6 +19,9 @@
 package org.jpos.iso;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
+import java.io.ByteArrayInputStream;
 
 import org.junit.jupiter.api.Test;
 
@@ -54,5 +57,43 @@ public class IFB_NUMERICTest {
         ISOField unpack = new ISOField(12);
         packager.unpack(unpack, packager.pack(f), 0);
         assertEquals(origin, (String) unpack.getValue());
+    }
+
+    @Test
+    public void testUnpackRejectsNibblesAboveNine() {
+        IFB_NUMERIC packager = new IFB_NUMERIC(10, "nibbles", true);
+        for (int n = 0xA; n <= 0xF; n++) {
+            byte[] raw = new byte[] {0x00, 0x00, 0x00, 0x12, (byte) (0x30 | n)};
+            assertThrows(ISOException.class, () -> packager.unpack(new ISOField(12), raw, 0));
+            assertThrows(ISOException.class,
+              () -> packager.unpack(new ISOField(12), new ByteArrayInputStream(raw)));
+        }
+    }
+
+    @Test
+    public void testUnpackRejectsNibblesAboveNineAfterSetPad() {
+        IFB_NUMERIC packager = new IFB_NUMERIC();
+        packager.setLength(4);
+        packager.setPad(false);
+        assertThrows(ISOException.class,
+          () -> packager.unpack(new ISOField(12), new byte[] {0x1E, 0x34}, 0));
+    }
+
+    @Test
+    public void testUnpackIgnoresPaddingNibble() throws Exception {
+        // odd length, left padded: the leading pad nibble is not part of the value
+        IFB_NUMERIC packager = new IFB_NUMERIC(3, "pad", true);
+        ISOField field = new ISOField(12);
+        packager.unpack(field, new byte[] {(byte) 0xF1, 0x23}, 0);
+        assertEquals("123", field.getValue());
+    }
+
+    @Test
+    public void testAmount2003RejectsExponentNibble() {
+        IFB_AMOUNT2003 packager = new IFB_AMOUNT2003();
+        packager.setLength(16);
+        packager.setPad(true);
+        byte[] raw = ISOUtil.hex2byte("84020000000001E5");
+        assertThrows(ISOException.class, () -> packager.unpack(packager.createComponent(4), raw, 0));
     }
 }

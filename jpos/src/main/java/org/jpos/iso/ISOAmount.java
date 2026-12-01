@@ -93,6 +93,16 @@ public class ISOAmount
                     "ISOAmount invalid length " + s.length()
                 );
             }
+            // Integer.parseInt and BigDecimal(String) accept signs, decimal
+            // points, exponents and non-ASCII digits; amounts are digits only.
+            for (int i = 0; i < s.length(); i++) {
+                char c = s.charAt(i);
+                if (c < '0' || c > '9') {
+                    throw new ISOException (
+                        "ISOAmount invalid value: non-digit character at position " + i
+                    );
+                }
+            }
             try {
                 currencyCode = Integer.parseInt (s.substring(0,3));
                 int dec = Integer.parseInt (s.substring(3,4));
