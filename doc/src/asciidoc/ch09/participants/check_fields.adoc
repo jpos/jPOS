@@ -10,6 +10,11 @@ optional fields present in the context.
 |========================================================================
 |Property  | Description                                 | Default Value
 |request   | Name of the ISOMsg to be checked            | `REQUEST` 
+|mandatory | Fields (or special names) that must be present | 
+|optional  | Fields (or special names) that may be present  | 
+|pattern.<field> | Regular expression the whole value of `<field>` must match when present | 
+|printable | Fields whose value may contain only printable characters | 
+|allow-extra-fields | Accept fields not listed in `mandatory` or `optional` | `false`
 |========================================================================
 
 Here is a sample configuration:
@@ -51,6 +56,42 @@ Both lists are parsed once when the participant is configured. A token with an e
 group or alternative (such as `5:`, `5::50` or `48:|48.1`) is rejected with a
 `ConfigurationException`, so the typo surfaces at deploy time rather than on every transaction.
 
+==== Field content checks
+
+Fields named by number in `mandatory` or `optional` are only checked for presence. Their content
+can be validated with two additional properties. Both apply to fields present in the message;
+an absent field is left to the presence rules.
+
+`pattern.<field>`:: A regular expression the whole field value must match
+(`java.util.regex.Matcher.matches()`). The field may be a subfield path as accepted by
+`ISOMsg.getString(String)`, for example `pattern.43.1`.
+
+`printable`:: A space or comma separated list of fields (or subfield paths) that may contain
+only printable characters: Unicode `\p{Print}` plus the space. C0 and C1 control characters
+(such as NUL, tab, newline or U+0085) and DEL are rejected; Latin-1 and other non-control
+letters are accepted.
+
+[source,xml]
+------------
+ <participant class="org.jpos.transaction.participant.CheckFields" logger="Q2">
+   <property name="mandatory" value="41 42" />
+   <property name="optional"  value="43" />
+   <property name="pattern.42" value="[0-9A-Z ]{15}" />
+   <property name="printable" value="41 42 43" />
+ </participant>
+------------
+
+A value that fails either check fails the transaction with `INVALID_FIELD`. The failure message
+names the field but not its value, which may carry binary data. A present field without a String
+value (such as a composite field) cannot be checked and fails as well; binary fields are checked
+against their hexadecimal representation. These properties do not declare fields, so a checked
+field must still be listed in `mandatory` or `optional` unless `allow-extra-fields` is set.
+
+Patterns are compiled when the participant is configured; an invalid regular expression is
+rejected with a `ConfigurationException` naming the property.
+
+==== Special names
+
 The `CheckFields` handle standard numeric fields performing minimum validations (i.e. `7,11,12,35`),
 it just checks for presence of those fields, but it handle some special names that are relevant to
 most jPOS applications, specially those dealing with http://jpos.org/doc/jPOS-CMF.pdf[jPOS-CMF].
@@ -67,8 +108,8 @@ The complete list of special names are:
 
 * `PCODE` - parses the processing code.
 * `CARD`  - creates a `org.jpos.core.Card` Object.
-* `TID`   - Terminal ID picked from field 41.
-* `MID`   - Merchant ID picked from field 42.
+* `TID`   - Terminal ID picked from field 41: 1 to 16 word characters or spaces.
+* `MID`   - Merchant ID picked from field 42: 1 to 15 word characters or spaces.
 * `TRANSMISSION_TIMESTAMP` - creates a Date object picked from field 7 (ISO-8583 v2003 format).
 * `TRANSACTION_TIMESTAMP` - creates a Date object picked from field 12 (ISO-8583 v2003 format).
 * `POS_DATA_CODE` - create a POSDataCode from field 22.

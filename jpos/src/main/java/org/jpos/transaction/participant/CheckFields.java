@@ -21,12 +21,16 @@ package org.jpos.transaction.participant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.EnumSet;
+import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.HashSet;
 import java.util.StringTokenizer;
+import java.util.TreeMap;
 import java.io.Serializable;
 import java.util.regex.Pattern;
+import java.util.regex.PatternSyntaxException;
 
 import org.jpos.core.*;
 import org.jpos.iso.*;
@@ -58,6 +62,39 @@ import static org.jpos.transaction.ContextConstants.*;
  * cannot be expressed. Both lists are parsed once at configuration time; a token with an
  * empty trigger, group or alternative (such as {@code 5:}, {@code 5::50} or {@code 48:|48.1})
  * is rejected with a {@link ConfigurationException}.
+ *
+ * <p>Fields named by number in {@code mandatory} or {@code optional} are checked for presence
+ * only. Their content can be validated with two more properties, applied to fields present in
+ * the message (absent fields are left to the presence rules):
+ * <ul>
+ *   <li>{@code pattern.<field>}: a regular expression the whole value must match
+ *       ({@link java.util.regex.Matcher#matches()}). The field may be a subfield path as
+ *       accepted by {@link ISOMsg#getString(String)}, for example {@code pattern.43.1}.</li>
+ *   <li>{@code printable}: a space or comma separated list of fields (or subfield paths) that
+ *       may contain only printable characters, that is Unicode {@code \p{Print}} plus the space.
+ *       C0 and C1 control characters and DEL are rejected; Latin-1 and other non-control
+ *       letters are accepted.</li>
+ * </ul>
+ * A value that fails either check, or a present field that has no String value (such as a
+ * composite field), fails the transaction with {@link CMF#INVALID_FIELD}; the failure message
+ * names the field but not its value. Binary fields are checked against their hexadecimal
+ * representation. These properties do not declare fields, so a field checked here must still
+ * appear in {@code mandatory} or {@code optional} unless {@code allow-extra-fields} is set.
+ * Patterns are compiled at configuration time; an invalid regular expression is rejected with
+ * a {@link ConfigurationException} naming the property.
+ *
+ * <p>The {@code TID} and {@code MID} special names accept word characters and the space
+ * (up to 16 and 15 characters respectively); tabs, newlines and other whitespace are rejected.
+ *
+ * <p>Sample configuration:
+ * <pre>{@code
+ * <participant class="org.jpos.transaction.participant.CheckFields">
+ *   <property name="mandatory" value="41 42" />
+ *   <property name="optional"  value="43" />
+ *   <property name="pattern.42" value="[0-9A-Z ]{15}" />
+ *   <property name="printable" value="41 42 43" />
+ * </participant>
+ * }</pre>
  */
 public class CheckFields implements TransactionParticipant, Configurable {
     /** Default constructor; no instance state to initialise. */
@@ -65,8 +102,10 @@ public class CheckFields implements TransactionParticipant, Configurable {
     private Configuration cfg;
     private String request;
     private Pattern PCODE_PATTERN = Pattern.compile("^[\\d|\\w]{6}$");
-    private Pattern TID_PATTERN = Pattern.compile("^[\\w\\s]{1,16}");
-    private Pattern MID_PATTERN = Pattern.compile("^[\\w\\s]{1,15}");
+    private Pattern TID_PATTERN = Pattern.compile("^[\\w ]{1,16}");
+    private Pattern MID_PATTERN = Pattern.compile("^[\\w ]{1,15}");
+    private static final Pattern PRINTABLE_PATTERN = Pattern.compile("[\\p{Print} ]*", Pattern.UNICODE_CHARACTER_CLASS);
+    private static final String PATTERN_PREFIX = "pattern.";
     private Pattern TRANSMISSION_TIMESTAMP_PATTERN = Pattern.compile("^\\d{10}");
     private Pattern LOCAL_TIMESTAMP_PATTERN = Pattern.compile("^\\d{14}");
     private Pattern CAPTUREDATE_PATTERN = Pattern.compile("^\\d{4}");
@@ -77,6 +116,8 @@ public class CheckFields implements TransactionParticipant, Configurable {
     private Pattern track2Pattern = null;
     private List<Rule> mandatoryRules = List.of();
     private List<Rule> optionalRules = List.of();
+    private Map<String,Pattern> contentPatterns = Map.of();
+    private List<String> printableFields = List.of();
 
     /**
      * One token of a {@code mandatory} or {@code optional} list, parsed once at configuration time.
@@ -102,6 +143,7 @@ public class CheckFields implements TransactionParticipant, Configurable {
             Set<String> validFields = new HashSet<>();
             assertFields (ctx, m, mandatoryRules, true, validFields, rc);
             assertFields (ctx, m, optionalRules, false, validFields, rc);
+            assertContent (m, rc);
             if (!allowExtraFields) assertNoExtraFields (m, validFields, rc);
         } catch (Throwable t) {
             rc.fail(CMF.SYSTEM_ERROR, Caller.info(), t.getMessage());
@@ -125,6 +167,36 @@ public class CheckFields implements TransactionParticipant, Configurable {
         if (t2 != null) {
             track2Pattern = Pattern.compile(t2);
         }
+        contentPatterns = parsePatterns(cfg);
+        printableFields = parseFieldList(cfg.getAll("printable"));
+    }
+
+    private static Map<String,Pattern> parsePatterns (Configuration cfg) throws ConfigurationException {
+        Map<String,Pattern> patterns = new TreeMap<>();
+        for (String key : cfg.keySet()) {
+            if (!key.startsWith(PATTERN_PREFIX))
+                continue;
+            String field = key.substring(PATTERN_PREFIX.length());
+            if (field.isEmpty())
+                throw new ConfigurationException(String.format("invalid property '%s': missing field", key));
+            String regex = cfg.get(key, null);
+            if (regex == null)
+                throw new ConfigurationException(String.format("invalid property '%s': missing value", key));
+            try {
+                patterns.put(field, Pattern.compile(regex));
+            } catch (PatternSyntaxException e) {
+                throw new ConfigurationException(String.format("invalid property '%s': %s", key, e.getDescription()), e);
+            }
+        }
+        return Collections.unmodifiableMap(patterns);
+    }
+
+    private static List<String> parseFieldList (String[] lists) {
+        List<String> fields = new ArrayList<>();
+        StringTokenizer st = new StringTokenizer (String.join(",", lists), ", ");
+        while (st.hasMoreTokens())
+            fields.add(st.nextToken());
+        return List.copyOf(fields);
     }
 
     private static List<Rule> parseRules (String[] lists, String property) throws ConfigurationException {
@@ -216,6 +288,30 @@ public class CheckFields implements TransactionParticipant, Configurable {
                 rc.fail(CMF.MISSING_FIELD, Caller.info(), "%s (required by %s)", String.join("|", group), trigger);
         }
     }
+    /**
+     * Applies {@code pattern.<field>} and {@code printable} content checks to the fields present
+     * in the message. Absent fields are left to the presence rules. A present field without a
+     * String value (for example, a composite field) cannot match and fails. The failure message
+     * carries the field only, never its value, which may hold binary data.
+     */
+    private void assertContent (ISOMsg m, Result rc) {
+        for (Map.Entry<String,Pattern> e : contentPatterns.entrySet()) {
+            String field = e.getKey();
+            if (m.hasField(field)) {
+                String s = m.getString(field);
+                if (s == null || !e.getValue().matcher(s).matches())
+                    rc.fail(CMF.INVALID_FIELD, Caller.info(), "%s", field);
+            }
+        }
+        for (String field : printableFields) {
+            if (m.hasField(field)) {
+                String s = m.getString(field);
+                if (s == null || !PRINTABLE_PATTERN.matcher(s).matches())
+                    rc.fail(CMF.INVALID_FIELD, Caller.info(), "%s", field);
+            }
+        }
+    }
+
     private void assertNoExtraFields (ISOMsg m, Set validFields, Result rc) {
         StringBuilder sb = new StringBuilder();
         for (int i=1; i<=m.getMaxField(); i++) { // we start at 1, MTI is always valid
