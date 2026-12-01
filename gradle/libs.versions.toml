@@ -2,24 +2,24 @@
 jdom = "2.0.6.1"
 sleepycatje = "18.3.12"
 commonscli = "1.11.0"
-commonslang3 = "3.21.0"
+commonslang3 = "3.22.0"
 jline = "4.4.8"
 jna = '5.19.1'
 jansi = '2.4.3'
 beanshell = "2.0b6"
 javatuples = "1.2"
 mapdb = "3.1.0"
-mockito = "5.24.0"
-mockitojupiter = "5.24.0"
+mockito = "5.25.0"
+mockitojupiter = "5.25.0"
 xmlunit = "1.6"
 junit = "6.1.3"
 bouncycastle = "1.86"
 hamcrest = "3.0"
 hdrhistogram = "2.2.2"
 yaml = "2.7"
-micrometercore = "1.17.1"
-micrometerprometheus = "1.17.1"
-jackson = '2.22.4'
+micrometercore = "1.17.3"
+micrometerprometheus = "1.17.3"
+jackson = '2.23.0'
 jdbm = '1.0'
 
 [libraries]
