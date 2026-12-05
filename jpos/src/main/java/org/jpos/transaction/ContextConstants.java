@@ -81,7 +81,15 @@ public enum ContextConstants {
     /** Panic flag indicating the transaction must abort immediately. */
     PANIC,
     /** Effective trace id of the wire exchange being processed; see {@link org.jpos.iso.ISOMsg#getTraceId()}. */
-    TRACE_ID;
+    TRACE_ID,
+    /** Incoming DE-38 approval code, as a String with wire padding preserved. */
+    APPROVAL_CODE,
+    /** Incoming DE-37 retrieval reference number, as a String. */
+    RRN,
+    /** Incoming DE-11 system trace audit number, as a String preserving leading zeros. */
+    STAN,
+    /** Incoming DE-21 parsed as an {@link org.jpos.iso.LifeCycleId}. */
+    LIFECYCLE_ID;
 
     private final String name;
 
