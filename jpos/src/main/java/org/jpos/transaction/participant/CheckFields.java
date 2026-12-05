@@ -110,6 +110,23 @@ import static org.jpos.transaction.ContextConstants.*;
  * <p>The {@code TID} and {@code MID} special names accept word characters and the space
  * (up to 16 and 15 characters respectively); tabs, newlines and other whitespace are rejected.
  *
+ * <p>Additional correlation names publish values under the matching
+ * {@link ContextConstants} key:
+ * <ul>
+ *   <li>{@code APPROVAL_CODE}: DE-38, 1–6 ASCII letters, digits or spaces, not all spaces.</li>
+ *   <li>{@code RRN}: DE-37, 1–12 ASCII letters, digits or spaces, not all spaces.</li>
+ *   <li>{@code STAN}: DE-11, 1–12 ASCII digits (including six-digit legacy STANs).</li>
+ *   <li>{@code LIFECYCLE_ID}: DE-21, a {@link LifeCycleId}; exactly 19 bytes with an
+ *       alphanumeric support indicator, 15 alphanumeric/space trace bytes and three BCD bytes.
+ *       Both binary fields and packager-backed composite fields are accepted.</li>
+ * </ul>
+ * The first three values are Strings: padding, case and leading zeros are preserved.
+ * An absent optional value publishes no key; an absent mandatory value fails with
+ * {@link CMF#MISSING_FIELD}. Invalid values fail with {@link CMF#INVALID_FIELD}, without
+ * including their content in the error. Numeric declarations remain presence-only and do
+ * not extract these keys. Profiles can tighten the text rules with {@code pattern.11},
+ * {@code pattern.37} and {@code pattern.38}; lifecycle business rules belong downstream.
+ *
  * <p>Sample configuration:
  * <pre>{@code
  * <participant class="org.jpos.transaction.participant.CheckFields">
@@ -128,6 +145,10 @@ public class CheckFields implements TransactionParticipant, Configurable {
     private Pattern PCODE_PATTERN = Pattern.compile("^[\\d|\\w]{6}$");
     private Pattern TID_PATTERN = Pattern.compile("^[\\w ]{1,16}");
     private Pattern MID_PATTERN = Pattern.compile("^[\\w ]{1,15}");
+    private static final Pattern APPROVAL_CODE_PATTERN = Pattern.compile("[A-Za-z0-9 ]{1,6}");
+    private static final Pattern RRN_PATTERN = Pattern.compile("[A-Za-z0-9 ]{1,12}");
+    private static final Pattern STAN_PATTERN = Pattern.compile("[0-9]{1,12}");
+    private static final Pattern LIFECYCLE_TEXT_PATTERN = Pattern.compile("[A-Za-z0-9][A-Za-z0-9 ]{15}");
     private static final Pattern PRINTABLE_PATTERN = Pattern.compile("[\\p{Print} ]*", Pattern.UNICODE_CHARACTER_CLASS);
     private static final String PATTERN_PREFIX = "pattern.";
     private Pattern TRANSMISSION_TIMESTAMP_PATTERN = Pattern.compile("^\\d{10}");
@@ -152,7 +173,8 @@ public class CheckFields implements TransactionParticipant, Configurable {
 
     private static final EnumSet<ContextConstants> SPECIAL = EnumSet.of(
       PCODE, CARD, TID, MID, TRANSMISSION_TIMESTAMP, TRANSACTION_TIMESTAMP,
-      POS_DATA_CODE, CAPTURE_DATE, AMOUNT, ORIGINAL_DATA_ELEMENTS
+      POS_DATA_CODE, CAPTURE_DATE, AMOUNT, ORIGINAL_DATA_ELEMENTS,
+      APPROVAL_CODE, RRN, STAN, LIFECYCLE_ID
     );
 
     public int prepare (long id, Serializable context) {
@@ -295,6 +317,18 @@ public class CheckFields implements TransactionParticipant, Configurable {
                         break;
                     case AMOUNT:
                         putAmount(ctx, m, mandatory, validFields, rc);
+                        break;
+                    case APPROVAL_CODE:
+                        putIdentifier(ctx, m, APPROVAL_CODE, 38, APPROVAL_CODE_PATTERN, mandatory, validFields, rc);
+                        break;
+                    case RRN:
+                        putIdentifier(ctx, m, RRN, 37, RRN_PATTERN, mandatory, validFields, rc);
+                        break;
+                    case STAN:
+                        putIdentifier(ctx, m, STAN, 11, STAN_PATTERN, mandatory, validFields, rc);
+                        break;
+                    case LIFECYCLE_ID:
+                        putLifeCycleId(ctx, m, mandatory, validFields, rc);
                         break;
                     case ORIGINAL_DATA_ELEMENTS:
                         putOriginalDataElements(ctx, m, mandatory, validFields, rc);
@@ -511,6 +545,42 @@ public class CheckFields implements TransactionParticipant, Configurable {
                 rc.fail(CMF.INVALID_FIELD, Caller.info(), "Invalid PCODE '%s'", s);
         } else if (mandatory) {
             rc.fail(CMF.MISSING_FIELD, Caller.info(), "PCODE");
+        }
+    }
+
+    private void putIdentifier(Context ctx, ISOMsg m, ContextConstants key, int field,
+                               Pattern pattern, boolean mandatory, Set<String> validFields, Result rc) {
+        validFields.add(Integer.toString(field));
+        if (!m.hasField(field)) {
+            if (mandatory)
+                rc.fail(CMF.MISSING_FIELD, Caller.info(), key.toString());
+            return;
+        }
+        Object value = m.getValue(field);
+        if (value instanceof String s && !s.isBlank() && pattern.matcher(s).matches())
+            ctx.put(key.toString(), s);
+        else
+            rc.fail(CMF.INVALID_FIELD, Caller.info(), key.toString());
+    }
+
+    private void putLifeCycleId(Context ctx, ISOMsg m, boolean mandatory, Set<String> validFields, Result rc) {
+        validFields.add("21");
+        if (!m.hasField(21)) {
+            if (mandatory)
+                rc.fail(CMF.MISSING_FIELD, Caller.info(), LIFECYCLE_ID.toString());
+            return;
+        }
+        try {
+            byte[] data = m.getComponent(21) instanceof ISOMsg composite ? composite.pack() : m.getBytes(21);
+            if (data == null || data.length != LifeCycleId.WIRE_LENGTH
+                || !LIFECYCLE_TEXT_PATTERN.matcher(new String(data, 0, 16, StandardCharsets.ISO_8859_1)).matches())
+                throw new IllegalArgumentException();
+            for (int i = 16; i < data.length; i++)
+                if ((data[i] & 0x0f) > 9 || ((data[i] & 0xff) >>> 4) > 9)
+                    throw new IllegalArgumentException();
+            ctx.put(LIFECYCLE_ID.toString(), LifeCycleId.unpack(data));
+        } catch (ISOException | IllegalArgumentException e) {
+            rc.fail(CMF.INVALID_FIELD, Caller.info(), LIFECYCLE_ID.toString());
         }
     }
 

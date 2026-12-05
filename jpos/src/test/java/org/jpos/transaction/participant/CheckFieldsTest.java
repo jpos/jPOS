@@ -31,6 +31,7 @@ import org.jpos.iso.packager.GenericPackager;
 import org.jpos.iso.ISODate;
 import org.jpos.iso.ISOException;
 import org.jpos.iso.ISOMsg;
+import org.jpos.iso.LifeCycleId;
 import org.jpos.rc.CMF;
 import org.jpos.rc.Result;
 import org.jpos.q2.SimpleConfigurationFactory;
@@ -40,11 +41,15 @@ import org.jpos.transaction.ContextConstants;
 import org.jpos.transaction.TransactionConstants;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.util.Date;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -809,4 +814,136 @@ public class CheckFieldsTest implements TransactionConstants {
         e = assertThrows(ConfigurationException.class, () -> cf.setConfiguration(cfg));
         assertTrue(e.getMessage().contains("pattern.43..2"), e.getMessage());
     }
+    @ParameterizedTest
+    @CsvSource({
+        "APPROVAL_CODE,38,00AB12", "RRN,37,000000123456", "STAN,11,000123",
+        "STAN,11,000000123456"
+    })
+    public void correlationNamesExtractStrings(String name, int field, String value) {
+        cfg.put("mandatory", name);
+        ISOMsg m = new ISOMsg();
+        m.set(field, value);
+        Context ctx = correlationContext(m);
+        assertEquals(PREPARED | NO_JOIN | READONLY, prepare(1L, ctx));
+        assertEquals(value, ctx.getString(name));
+    }
+
+    @Test
+    public void correlationCodesPreservePaddingAndCase() {
+        cfg.put("mandatory", "APPROVAL_CODE RRN");
+        ISOMsg m = new ISOMsg();
+        m.set(38, "a123  ");
+        m.set(37, "000abc      ");
+        Context ctx = correlationContext(m);
+        assertEquals(PREPARED | NO_JOIN | READONLY, prepare(1L, ctx));
+        assertEquals("a123  ", ctx.getString("APPROVAL_CODE"));
+        assertEquals("000abc      ", ctx.getString("RRN"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"APPROVAL_CODE", "RRN", "STAN", "LIFECYCLE_ID"})
+    public void correlationNamesRespectPresence(String name) {
+        cfg.put("optional", name);
+        Context optional = correlationContext(new ISOMsg());
+        assertEquals(PREPARED | NO_JOIN | READONLY, prepare(1L, optional));
+        assertFalse(optional.hasKey(name));
+        cfg.put("mandatory", name);
+        Context mandatory = correlationContext(new ISOMsg());
+        assertEquals(ABORTED | NO_JOIN | READONLY, prepare(1L, mandatory));
+        assertEquals(CMF.MISSING_FIELD, mandatory.getResult().failure().getIrc());
+        assertEquals(name, mandatory.getResult().failure().getMessage());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"APPROVAL_CODE,38,6", "RRN,37,12", "STAN,11,12"})
+    public void correlationNamesRejectMalformedValues(String name, int field, int max) {
+        cfg.put("optional", name);
+        for (String value : new String[] {"", " ", "1".repeat(max + 1), "12\n", "12\t", "12é", "12!"}) {
+            ISOMsg m = new ISOMsg();
+            m.set(field, value);
+            Context ctx = correlationContext(m);
+            assertEquals(ABORTED | NO_JOIN | READONLY, prepare(1L, ctx), name + " rejects malformed content");
+            assertEquals(CMF.INVALID_FIELD, ctx.getResult().failure().getIrc());
+            assertEquals(name, ctx.getResult().failure().getMessage(), "does not disclose the value");
+            assertFalse(ctx.hasKey(name));
+        }
+        ISOMsg binary = new ISOMsg();
+        binary.set(field, new byte[] {0x12, 0x34});
+        Context ctx = correlationContext(binary);
+        assertEquals(ABORTED | NO_JOIN | READONLY, prepare(1L, ctx));
+        assertEquals(CMF.INVALID_FIELD, ctx.getResult().failure().getIrc());
+    }
+
+    @Test
+    public void stanRejectsLettersAndNumericRulesRemainPresenceOnly() {
+        ISOMsg m = new ISOMsg();
+        m.set(11, "ABC123");
+        cfg.put("mandatory", "STAN");
+        Context invalid = correlationContext(m);
+        assertEquals(ABORTED | NO_JOIN | READONLY, prepare(1L, invalid));
+        cfg.put("mandatory", "11");
+        Context numeric = correlationContext(m);
+        assertEquals(PREPARED | NO_JOIN | READONLY, prepare(1L, numeric));
+        assertFalse(numeric.hasKey("STAN"));
+    }
+
+    @Test
+    public void correlationNameStillHonorsConfiguredContentPattern() {
+        cfg.put("mandatory", "APPROVAL_CODE");
+        cfg.put("pattern.38", "[0-9]{6}");
+        ISOMsg m = new ISOMsg();
+        m.set(38, "ABC123");
+        Context ctx = correlationContext(m);
+        assertEquals(ABORTED | NO_JOIN | READONLY, prepare(1L, ctx));
+        assertEquals(CMF.INVALID_FIELD, ctx.getResult().failure().getIrc());
+    }
+
+    @Test
+    public void lifecycleNameParsesBinaryAndUnpackedCmfComposite() throws Exception {
+        cfg.put("mandatory", "LIFECYCLE_ID");
+        LifeCycleId original = LifeCycleId.builder()
+            .supportIndicator('1').traceId("000ABC").sequenceNumber(12).authToken(3456).build();
+        ISOMsg m = new ISOMsg("2100");
+        m.set(21, original.pack());
+        Context binary = correlationContext(m);
+        assertEquals(PREPARED | NO_JOIN | READONLY, prepare(1L, binary));
+        LifeCycleId parsed = binary.get("LIFECYCLE_ID");
+        assertArrayEquals(original.pack(), parsed.pack());
+
+        m.setPackager(new GenericPackager("jar:packager/cmfv3.xml"));
+        ISOMsg decoded = new ISOMsg();
+        decoded.setPackager(m.getPackager());
+        decoded.unpack(m.pack());
+        assertTrue(decoded.getComponent(21) instanceof ISOMsg);
+        Context composite = correlationContext(decoded);
+        assertEquals(PREPARED | NO_JOIN | READONLY, prepare(1L, composite));
+        parsed = composite.get("LIFECYCLE_ID");
+        assertArrayEquals(original.pack(), parsed.pack());
+    }
+
+    @Test
+    public void lifecycleNameRejectsMalformedLengthTextAndBcd() {
+        cfg.put("optional", "LIFECYCLE_ID");
+        byte[] valid = LifeCycleId.builder().supportIndicator('1').traceId("ABC").build().pack();
+        byte[] badText = valid.clone();
+        badText[1] = 10;
+        byte[] badBcd = valid.clone();
+        badBcd[18] = (byte) 0xfa;
+        for (byte[] value : new byte[][] {new byte[0], new byte[18], new byte[20], badText, badBcd}) {
+            ISOMsg m = new ISOMsg();
+            m.set(21, value);
+            Context ctx = correlationContext(m);
+            assertEquals(ABORTED | NO_JOIN | READONLY, prepare(1L, ctx));
+            assertEquals(CMF.INVALID_FIELD, ctx.getResult().failure().getIrc());
+            assertEquals("LIFECYCLE_ID", ctx.getResult().failure().getMessage());
+            assertFalse(ctx.hasKey("LIFECYCLE_ID"));
+        }
+    }
+
+    private static Context correlationContext(ISOMsg m) {
+        Context ctx = new Context();
+        ctx.put(ContextConstants.REQUEST.toString(), m);
+        return ctx;
+    }
+
 }

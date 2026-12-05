@@ -1,33 +1,43 @@
 === CheckFields participant
 
-The `org.jpos.transaction.participant.CheckFields` is a general
-participant that can be used to check for mandatory as well as
-optional fields present in the context.
+`org.jpos.transaction.participant.CheckFields` checks fields in an `ISOMsg`
+stored in the transaction `Context`. It checks field presence, rejects
+undeclared fields by default, and can validate field content. Special names
+also extract values into well-known context keys for later participants.
 
+.CheckFields configuration properties
+[cols="1,3,1", options="header"]
+|===
+|Property | Description | Default
+|`request` | Context key of the `ISOMsg` to check | `REQUEST`
+|`mandatory` | Comma- or space-separated fields or special names that must be present | Empty
+|`optional` | Comma- or space-separated fields or special names that may be present | Empty
+|`pattern.<path>` | Regular expression that the whole value at `<path>` must match when present | None
+|`printable` | Comma- or space-separated paths whose values must be printable | Empty
+|`allow-extra-fields` | Accept top-level fields not admitted by the presence rules | `false`
+|`ignore-card-validation` | Disable the `Card` validator used by the `CARD` special name; parsing still applies | `false`
+|`track1-pattern` | Override the Track 1 builder's regular expression when using `CARD` | Builder default
+|`track2-pattern` | Override the Track 2 builder's regular expression when using `CARD` | Builder default
+|===
 
-.CheckFields Configuration Properties
-[cols="1,2,2", options="header"]
-|========================================================================
-|Property  | Description                                 | Default Value
-|request   | Name of the ISOMsg to be checked            | `REQUEST` 
-|mandatory | Fields (or special names) that must be present | 
-|optional  | Fields (or special names) that may be present  | 
-|pattern.<path> | Regular expression the whole value at `<path>` must match when present | 
-|printable | Fields whose value may contain only printable characters | 
-|allow-extra-fields | Accept fields not listed in `mandatory` or `optional` | `false`
-|========================================================================
-
-Here is a sample configuration:
+The following example uses named correlation fields and publishes their values
+for downstream participants. It assumes the message uses the field formats
+described under _Special names_. Adapt the allowed fields to the message profile.
 
 [source,xml]
-------------
- <participant class="org.jpos.transaction.participant.CheckFields" logger="Q2">
-   <property name="mandatory" value="PCODE,TRANSMISSION_TIMESTAMP,11,12,AMOUNT,CARD,41" />
-   <property name="optional"  value="15,17,21,22,24,32,37,42,43,46,60,63,62,111,113" />
-   ...
-   ...
+----
+<participant class="org.jpos.transaction.participant.CheckFields" logger="Q2">
+  <property name="mandatory" value="PCODE,STAN,RRN" />
+  <property name="optional" value="APPROVAL_CODE,LIFECYCLE_ID" />
 </participant>
-------------
+----
+
+==== Presence and conditional rules
+
+Numeric declarations such as `11` check presence only. A special name such as
+`STAN` also validates and extracts the value. Names are case-sensitive.
+The MTI is always admitted; `allow-extra-fields` applies to the message's data fields.
+It does not disable mandatory checks or content validation.
 
 Each `mandatory` or `optional` list can be split across several properties with the same name;
 their values are concatenated in declaration order.
@@ -51,6 +61,15 @@ independently, so a field may appear in several tokens.
 
 The trigger and every alternative are considered valid fields regardless of the outcome, so a
 companion present without its trigger is not reported as an extra field.
+
+In a `mandatory` list, the trigger itself is required. In an `optional` list,
+the trigger may be absent, but its companion requirements still apply when it is present.
+Use numeric field paths inside conditional rules, not special names.
+
+The extra-field check works at the top level. A subfield declaration such as
+`43.2` does not by itself admit field `43`: also list `43`, or enable
+`allow-extra-fields`. For example, `optional="43,43.2:43.4"` admits DE-43 and
+requires its city subfield whenever its name subfield is present.
 
 Both lists are parsed once when the participant is configured. A token with an empty trigger,
 group or alternative (such as `5:`, `5::50` or `48:|48.1`) is rejected with a
@@ -126,29 +145,109 @@ The rules for these fields are:
 
 ==== Special names
 
-The `CheckFields` handle standard numeric fields performing minimum validations (i.e. `7,11,12,35`),
-it just checks for presence of those fields, but it handle some special names that are relevant to
-most jPOS applications, specially those dealing with http://jpos.org/doc/jPOS-CMF.pdf[jPOS-CMF].
+Special names perform additional parsing or validation and publish values under
+`ContextConstants` keys. Unless noted otherwise, the key has the same name as
+the special name. Declaring the corresponding field by number does not extract
+the value.
 
-In those situations, `CheckFields` performs additional parsing, validation, and places in the
-Context handy objects that other participants can use.
+.Special names and extracted values
+[cols="2,1,4", options="header"]
+|===
+|Name | Field(s) | Value placed in the context
+|`PCODE` | 3 | Processing-code `String` checked by the participant's six-character pattern. It is not a parsed processing-code object.
+|`CARD` | 2, 14, 35, 45 | `org.jpos.core.Card`, built from PAN/expiry and available Track 1 or Track 2 data.
+|`TID` | 41 | `String`: 1–16 word characters or spaces.
+|`MID` | 42 | `String`: 1–15 word characters or spaces.
+|`TRANSMISSION_TIMESTAMP` | 7 | `java.util.Date`, parsed from ten digits in `MMddHHmmss` form.
+|`TRANSACTION_TIMESTAMP` | 12 | `java.util.Date`, parsed from fourteen digits in `yyyyMMddHHmmss` form.
+|`POS_DATA_CODE` | 22 | `org.jpos.iso.PosDataCode`, from a 16-byte value.
+|`CAPTURE_DATE` | 17 | `java.util.Date`, parsed from `MMdd` with noon appended.
+|`AMOUNT` | 4, 5 | An `ISOAmount`; see the selection rules below.
+|`ORIGINAL_DATA_ELEMENTS` | 56 | Publishes `ORIGINAL_MTI` and `ORIGINAL_STAN` as strings and `ORIGINAL_TIMESTAMP` as a `java.util.Date`.
+|`APPROVAL_CODE` | 38 | `String`: 1–6 ASCII letters, digits or spaces, not all spaces.
+|`RRN` | 37 | `String`: 1–12 ASCII letters, digits or spaces, not all spaces.
+|`STAN` | 11 | `String`: 1–12 ASCII digits, including six-digit legacy STANs.
+|`LIFECYCLE_ID` | 21 | `org.jpos.iso.LifeCycleId`; see the wire format below.
+|===
 
-For example, if we use the name `CARD`, then `CheckFields` participant tries to get us a `Card`
-object taking it from either fields 2 and 14 (manual entry) as well as 35 (track2) or 45 (track1).
-In addition, it verifies that track1 and track2 are valid, and matches the PAN and EXP values
-present in fields 2 and 14 (if available).
+`TID` and `MID` use Java's default regular-expression word characters
+(ASCII letters, digits and underscore), plus the ordinary space. Tabs,
+newlines and other whitespace are not accepted.
 
-The complete list of special names are:
+===== Card and amount extraction
 
-* `PCODE` - parses the processing code.
-* `CARD`  - creates a `org.jpos.core.Card` Object.
-* `TID`   - Terminal ID picked from field 41: 1 to 16 word characters or spaces.
-* `MID`   - Merchant ID picked from field 42: 1 to 15 word characters or spaces.
-* `TRANSMISSION_TIMESTAMP` - creates a Date object picked from field 7 (ISO-8583 v2003 format).
-* `TRANSACTION_TIMESTAMP` - creates a Date object picked from field 12 (ISO-8583 v2003 format).
-* `POS_DATA_CODE` - create a POSDataCode from field 22.
-* `CAPTURE_DATE` - date object picked from field 17
-* `AMOUNT` - picks `ISOAmount` from either field 4 or 5. If field 5 is available, then `AMOUNT` holds the content of field 5 (settlement amount)
-  while field 4 gets stored in another Context variable called `LOCAL_AMOUNT` (ISO-8583 v2003 format).
-* `ORIGINAL_DATA_ELEMENTS` parses original MTI, STAN and TIMESTAMP from field 56 (ISO-8583 v2003 format).
+`CARD` uses the `Card` builder to parse the available PAN, expiry and track data
+and apply its validation, including consistency checks between those sources.
+An absent optional `CARD` is ignored only when none of fields 2, 14, 35 or 45 is
+present. Partial or malformed card data still reaches the builder and can fail.
+The `track1-pattern` and `track2-pattern` properties customize track parsing.
+`ignore-card-validation=true` disables the builder's validator; it should not
+be used merely to suppress an unexpected validation error.
 
+`AMOUNT` requires fields already represented as `ISOAmount` components by the
+packager or an earlier participant. A plain numeric string is not converted
+into an amount. Selection is as follows:
+
+* If field 5 is an `ISOAmount`, it is published as `AMOUNT`. If field 4 is also
+  an `ISOAmount`, field 4 is published as `LOCAL_AMOUNT`.
+* Otherwise, if field 4 is an `ISOAmount`, it is published as `AMOUNT`.
+* A mandatory `AMOUNT` fails if neither field is an `ISOAmount`.
+
+`ORIGINAL_DATA_ELEMENTS` expects the ISO 8583:2003-style DE-56 layout: 30–41
+digits, with the original MTI in the first four, a twelve-digit STAN next, and a
+fourteen-digit timestamp next. The remaining digits are not extracted. It does
+not publish a value under the `ORIGINAL_DATA_ELEMENTS` key itself.
+
+===== Correlation fields
+
+`APPROVAL_CODE`, `RRN` and `STAN` preserve the received string exactly, including
+case, padding and leading zeros. Do not convert identifiers into numbers.
+Profiles that require a narrower format can add content checks, for example:
+
+[source,xml]
+----
+<participant class="org.jpos.transaction.participant.CheckFields" logger="Q2">
+  <property name="mandatory" value="STAN,RRN" />
+  <property name="optional" value="APPROVAL_CODE,LIFECYCLE_ID" />
+  <property name="pattern.11" value="[0-9]{12}" />
+  <property name="pattern.38" value="[0-9A-Z ]{6}" />
+</participant>
+----
+
+`LIFECYCLE_ID` accepts DE-21 as a binary field or a packager-backed composite
+field, such as the one decoded by `cmfv3.xml`. Its packed representation must
+contain exactly 19 bytes:
+
+* One ASCII alphanumeric support indicator.
+* Fifteen ASCII alphanumeric or space bytes for the trace identifier.
+* Three BCD bytes for the two-digit sequence number and four-digit authentication token.
+
+The value is decoded with `LifeCycleId.unpack`. Later participants can inspect
+its components or call `pack()` to obtain its wire representation. Checks such
+as whether the identifier names an existing authorization or whether an
+approval code matches that authorization are business rules, not `CheckFields`
+validation.
+
+For these four names, an absent optional field publishes no value, a missing
+mandatory field fails with `MISSING_FIELD`, and an invalid value fails with
+`INVALID_FIELD`. Their error messages identify the special name without
+including the received value.
+
+==== Results and downstream context
+
+`CheckFields` records failures in the context's `Result`. A missing request
+message produces `INVALID_TRANSACTION`; missing mandatory fields produce
+`MISSING_FIELD`; undeclared top-level fields produce `EXTRA_FIELD`. Special
+parsers can report more specific errors, such as `INVALID_CARD_NUMBER`.
+
+The participant returns `PREPARED | NO_JOIN | READONLY` when the result has no
+failures, or `ABORTED | NO_JOIN | READONLY` when it has failures. An unexpected
+exception is recorded as `SYSTEM_ERROR`. Do not consume extracted values from
+an aborted validation: some values may have been populated before a later
+check failed.
+
+When using transaction-manager context declarations, declare `REQUEST` (or the
+configured request key) as an input to `CheckFields`, its extracted keys as
+outputs, and the appropriate keys as inputs to downstream participants. The
+`mandatory` and `optional` properties above describe message fields; they are
+not the transaction manager's context-key declarations.
