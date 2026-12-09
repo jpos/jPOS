@@ -26,6 +26,7 @@ import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
+import java.util.Locale;
 
 import static java.time.ZoneOffset.UTC;
 import static org.junit.jupiter.api.Assertions.*;
@@ -355,5 +356,89 @@ public class TxnIdTest {
 
         long upper = TxnId.upperBoundId(d, zone);
         assertEquals(TxnId.upperBoundId(expectedEnd), upper);
+    }
+
+    /*
+     * Issue #822.
+     */
+
+    @Test
+    public void testTextAndPathFormsDoNotDependOnDefaultLocale() {
+        TxnId id = TxnId.create(Instant.parse("2026-01-01T12:34:56Z"), 1, 2L);
+        Locale saved = Locale.getDefault();
+        try {
+            for (String tag : new String[] { "ar-SA", "fa-IR", "hi-IN-u-nu-deva", "th-TH-u-nu-thai" }) {
+                Locale.setDefault(Locale.forLanguageTag(tag));
+                assertEquals("026-001-45296-001-00002", id.toString(), tag);
+                assertEquals("2026/01/01/12-34-56-001-00002", id.toFile().getPath().replace('\\', '/'), tag);
+                assertEquals(id, TxnId.parse(id.toString()), tag);
+            }
+        } finally {
+            Locale.setDefault(saved);
+        }
+    }
+
+    @Test
+    public void testRrnIsZeroPaddedTo12Characters() {
+        assertEquals("000000000000", TxnId.parse(0L).toRrn());
+        assertEquals("0003jlxpt2ps", TxnId.create(Instant.parse("2000-01-01T00:00:00Z"), 0, 0L).toRrn());
+        assertEquals("0e3abd9d0p34", TxnId.create(Instant.parse("2005-06-01T00:00:00Z"), 0, 0L).toRrn());
+        assertEquals("1z47ghvvotk2", TxnId.create(Instant.parse("2026-01-01T12:34:56Z"), 1, 2L).toRrn());
+    }
+
+    @Test
+    public void testRrnOrderIsNumericOrder() {
+        long p11 = Long.parseLong("100000000000", 36);
+        String below = TxnId.parse(p11 - 1).toRrn();
+        String at = TxnId.parse(p11).toRrn();
+        assertEquals("0zzzzzzzzzzz", below);
+        assertTrue(below.compareTo(at) < 0);
+    }
+
+    @Test
+    public void testFromRrnAcceptsShortAndMixedCaseAscii() {
+        assertEquals(1295L, TxnId.fromRrn("zz").id());
+        assertEquals(1295L, TxnId.fromRrn("ZZ").id());
+        assertEquals(1295L, TxnId.fromRrn("0000000000zz").id());
+    }
+
+    @Test
+    public void testFromRrnRejectsSignsNonAsciiAndOverlongInput() {
+        for (String rrn : new String[] {
+          "", "+zz", "-0", " 1", "0000000000001", "\u0661\u0662\u0663", "\uff5a", "\uff11" }) {
+            assertThrows(IllegalArgumentException.class, () -> TxnId.fromRrn(rrn), rrn);
+        }
+    }
+
+    @Test
+    public void testParseRejectsDay366InCommonYear() {
+        assertThrows(IllegalArgumentException.class, () -> TxnId.parse("025-366-00000-000-00000"));
+        assertThrows(IllegalArgumentException.class, () -> TxnId.parse("100-366-00000-000-00000"));
+        assertEquals("2024/12/31/00-00-00-000-00000",
+          TxnId.parse("024-366-00000-000-00000").toFile().getPath().replace('\\', '/'));
+    }
+
+    @Test
+    public void testCreateRejectsExtremeInstantsWithIllegalArgumentException() {
+        assertThrows(IllegalArgumentException.class, () -> TxnId.create(Instant.MAX, 0, 0L));
+        assertThrows(IllegalArgumentException.class, () -> TxnId.create(Instant.MIN, 0, 0L));
+        assertThrows(IllegalArgumentException.class, () -> TxnId.lowerBoundId(Instant.MAX));
+        assertThrows(IllegalArgumentException.class, () -> TxnId.upperBoundId(Instant.MIN));
+    }
+
+    @Test
+    public void testNullArgumentsThrowNullPointerException() {
+        assertThrows(NullPointerException.class, () -> TxnId.fromRrn(null));
+        assertThrows(NullPointerException.class, () -> TxnId.parse((String) null));
+        assertThrows(NullPointerException.class, () -> TxnId.create((Instant) null, 0, 0L));
+        assertThrows(NullPointerException.class, () -> TxnId.create((ZonedDateTime) null, 0, 0L));
+    }
+
+    @Test
+    public void testZeroLengthLocalDayGivesEmptyBounds() {
+        ZoneId apia = ZoneId.of("Pacific/Apia");
+        LocalDate skipped = LocalDate.of(2011, 12, 30);
+        assertTrue(TxnId.upperBoundId(skipped, apia) < TxnId.lowerBoundId(skipped, apia));
+        assertTrue(TxnId.idRange(skipped, skipped, apia).isEmpty());
     }
 }
