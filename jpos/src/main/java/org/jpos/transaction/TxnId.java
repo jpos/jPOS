@@ -19,11 +19,14 @@
 package org.jpos.transaction;
 
 import java.io.File;
+import java.time.DateTimeException;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.Year;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -116,6 +119,11 @@ public class TxnId {
      */
     private static final Pattern PATTERN =
       Pattern.compile("^([\\d]{3})-([\\d]{3})-([\\d]{5})-([\\d]{3})-([\\d]{5})$");
+
+    /**
+     * Pattern accepted by {@link #fromRrn(String)}: 1 to 12 ASCII base-36 digits, either case.
+     */
+    private static final Pattern RRN_PATTERN = Pattern.compile("[0-9A-Za-z]{1,12}");
 
     private static final ZoneId UTC = ZoneId.of("UTC");
 
@@ -255,7 +263,7 @@ public class TxnId {
           .plusSeconds(ss);
 
         return new File(
-          String.format("%04d/%02d/%02d/%02d-%02d-%02d-%03d-%05d",
+          String.format(Locale.ROOT, "%04d/%02d/%02d/%02d-%02d-%02d-%03d-%05d",
             dt.getYear(),
             dt.getMonthValue(),
             dt.getDayOfMonth(),
@@ -298,19 +306,21 @@ public class TxnId {
         int node = (int) (l / NMUL);
         l -= (long) node * NMUL;
 
-        return String.format("%03d-%03d-%05d-%03d-%05d", yy, dd, sod, node, l);
+        return String.format(Locale.ROOT, "%03d-%03d-%05d-%03d-%05d", yy, dd, sod, node, l);
     }
 
     /**
      * Returns a compact base-36 rendering of {@link #id()} suitable for ISO-8583 DE-037 (RRN).
      *
      * <p>The numeric value is constrained to {@link #MAX_VALUE} so that the base-36 string fits within
-     * 12 characters.</p>
+     * 12 characters. The result is always exactly 12 lowercase characters, left-padded with {@code '0'},
+     * so that string order matches numeric order.</p>
      *
-     * @return base-36 string representation of the TxnId.
+     * @return 12-character base-36 string representation of the TxnId.
      */
     public String toRrn() {
-        return Long.toString(id, 36);
+        String s = Long.toString(id, 36);
+        return "000000000000".substring(s.length()) + s;
     }
 
     @Override
@@ -337,10 +347,18 @@ public class TxnId {
      * @param transactionId per-node transaction suffix (0..99999). Values outside this range are wrapped
      *                      using modulo 100000.
      * @return newly created TxnId.
+     * @throws NullPointerException if {@code zonedDateTime} is {@code null}.
+     * @throws IllegalArgumentException if the timestamp is outside 2000-01-01T00:00:00Z..2473-12-31T23:59:59Z.
      */
     public static TxnId create(ZonedDateTime zonedDateTime, int node, long transactionId) {
+        Objects.requireNonNull(zonedDateTime, "zonedDateTime");
         TxnId id = new TxnId();
-        ZonedDateTime utcTime = zonedDateTime.withZoneSameInstant(UTC);
+        ZonedDateTime utcTime;
+        try {
+            utcTime = zonedDateTime.withZoneSameInstant(UTC);
+        } catch (DateTimeException e) {
+            throw new IllegalArgumentException("Invalid timestamp " + zonedDateTime, e);
+        }
         return id.init(
           utcTime.getYear() - 2000,
           utcTime.getDayOfYear(),
@@ -357,9 +375,18 @@ public class TxnId {
      * @param node node id (0..999).
      * @param transactionId per-node transaction suffix (0..99999).
      * @return newly created TxnId.
+     * @throws NullPointerException if {@code instant} is {@code null}.
+     * @throws IllegalArgumentException if {@code instant} is outside 2000-01-01T00:00:00Z..2473-12-31T23:59:59Z.
      */
     public static TxnId create(Instant instant, int node, long transactionId) {
-        return create(instant.atZone(UTC), node, transactionId);
+        Objects.requireNonNull(instant, "instant");
+        ZonedDateTime utcTime;
+        try {
+            utcTime = instant.atZone(UTC);
+        } catch (DateTimeException e) {
+            throw new IllegalArgumentException("Invalid timestamp " + instant, e);
+        }
+        return create(utcTime, node, transactionId);
     }
 
     /**
@@ -367,16 +394,24 @@ public class TxnId {
      *
      * @param idString TxnId in {@code YYY-DDD-SSSSS-NNN-TTTTT} format (as produced by {@link #toString()}).
      * @return newly created TxnId.
-     * @throws IllegalArgumentException if {@code idString} is invalid or out of range.
+     * @throws NullPointerException if {@code idString} is {@code null}.
+     * @throws IllegalArgumentException if {@code idString} is invalid or out of range, including a day of year
+     *         that does not exist in its year.
      */
     public static TxnId parse(String idString) {
+        Objects.requireNonNull(idString, "idString");
         Matcher matcher = PATTERN.matcher(idString);
         if (!matcher.matches())
             throw new IllegalArgumentException("Invalid idString '" + idString + "'");
 
+        int year = Integer.parseInt(matcher.group(1));
+        int dayOfYear = Integer.parseInt(matcher.group(2));
+        if (dayOfYear > Year.of(2000 + year).length())
+            throw new IllegalArgumentException("Invalid dayOfYear " + dayOfYear + " in '" + idString + "'");
+
         return new TxnId().init(
-          Integer.parseInt(matcher.group(1)),
-          Integer.parseInt(matcher.group(2)),
+          year,
+          dayOfYear,
           Integer.parseInt(matcher.group(3)),
           Integer.parseInt(matcher.group(4)),
           Long.parseLong(matcher.group(5))
@@ -402,22 +437,21 @@ public class TxnId {
     /**
      * Parses a {@code TxnId} from an ISO-8583 DE-037 Retrieval Reference Number (RRN) in base 36.
      *
-     * @param rrn base-36 value (must decode to a non-negative number not exceeding {@link #MAX_VALUE}).
+     * <p>Accepts 1 to 12 ASCII characters from {@code 0-9}, {@code a-z} and {@code A-Z} (case-insensitive),
+     * so both the 12-character form produced by {@link #toRrn()} and shorter unpadded forms are accepted.
+     * Signs, whitespace, non-ASCII digits or letters, and longer input are rejected.</p>
+     *
+     * @param rrn base-36 value.
      * @return newly created TxnId.
-     * @throws IllegalArgumentException if {@code rrn} is invalid or out of range.
+     * @throws NullPointerException if {@code rrn} is {@code null}.
+     * @throws IllegalArgumentException if {@code rrn} is invalid.
      */
     public static TxnId fromRrn(String rrn) {
-        long id;
-        try {
-            id = Long.parseLong(rrn, 36);
-        } catch (RuntimeException e) {
-            throw new IllegalArgumentException("Invalid rrn " + rrn, e);
-        }
-
-        if (id < 0 || id > MAX_VALUE)
+        Objects.requireNonNull(rrn, "rrn");
+        if (!RRN_PATTERN.matcher(rrn).matches())
             throw new IllegalArgumentException("Invalid rrn " + rrn);
-
-        return new TxnId(id);
+        // 12 base-36 digits never exceed MAX_VALUE (36^12 - 1)
+        return new TxnId(Long.parseLong(rrn, 36));
     }
 
     /**
@@ -529,6 +563,10 @@ public class TxnId {
      * Inclusive upper bound id for the end of the given local day in {@code zone}.
      *
      * <p>DST-safe: computed as one second before {@code startOfDay(localDate+1)} in {@code zone}.</p>
+     *
+     * <p>If the local day has zero length in {@code zone} (for example 2011-12-30 in {@code Pacific/Apia},
+     * which was skipped), the result is lower than {@link #lowerBoundId(LocalDate, ZoneId)}, so the pair
+     * denotes an empty range. The exact value is not part of the contract.</p>
      *
      * @param localDate local date.
      * @param zone zone in which the local day is defined.
