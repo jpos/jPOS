@@ -398,12 +398,10 @@ public class JCESecurityModuleTest {
 
 
     @Test
-    public void testDecryptPINImpl() throws Throwable {
+    public void testDecryptPINImplRejectsMalformedAccountNumber() throws Throwable {
         EncryptedPIN ep  =  new EncryptedPIN("B7D085B0EB9E0956",(byte)0, "12Characters");
         ep.setAccountNumber("12Characters");
-        String pin = jcesecmod.decryptPINImpl(ep);
-        String expected = "123456789012";
-        assertEquals(expected, pin);
+        assertThrows(IllegalArgumentException.class, () -> jcesecmod.decryptPINImpl(ep));
     }
 
     @Test
@@ -480,18 +478,16 @@ public class JCESecurityModuleTest {
     }
 
     @Test
-    public void testEncryptPINImpl1() throws Throwable {
-        EncryptedPIN ep = jcesecmod.encryptPINImpl("123456789012", "12Characters");
-        byte[] expected = ISOUtil.hex2byte("B7D085B0EB9E0956");
-        assertArrayEquals(expected, ep.getPINBlock());
-        assertEquals(SMAdapter.FORMAT00, ep.getPINBlockFormat());
+    public void testEncryptPINImplRejectsMalformedAccountNumber() throws Throwable {
+        assertThrows(IllegalArgumentException.class,
+                () -> jcesecmod.encryptPINImpl("123456789012", "12Characters"));
     }
 
     @Test
     public void testExportKeyImplThrowsNullPointerException() throws Throwable {
         try {
             new JCESecurityModule().exportKeyImpl(null, new SecureDESKey((short) 100, "testJCESecurityModuleKeyType",
-                    "testJCESecurityModuleKeyHexString1", "testJCESecurityModuleKeyCheckValueHexString1"));
+                    "FEFFFCFFECFFFFFFFDFFFFFFFEFFFFFFF1", "FEFFFCFFECFFFFFFFDFFFFFFFFECFFFFFEFEFFFFFFF1"));
             fail("Expected NullPointerException to be thrown");
         } catch (NullPointerException ex) {
             if (isJavaVersionAtMost(JAVA_14)) {
@@ -506,7 +502,7 @@ public class JCESecurityModuleTest {
     public void testExportKeyImplThrowsNullPointerException1() throws Throwable {
         try {
             new JCESecurityModule().exportKeyImpl(new SecureDESKey((short) 100, "testJCESecurityModuleKeyType",
-                    "testJCESecurityModuleKeyHexString1", "testJCESecurityModuleKeyCheckValueHexString1"), new SecureDESKey());
+                    "FEFFFCFFECFFFFFFFDFFFFFFFEFFFFFFF1", "FEFFFCFFECFFFFFFFDFFFFFFFFECFFFFFEFEFFFFFFF1"), new SecureDESKey());
             fail("Expected NullPointerException to be thrown");
         } catch (NullPointerException ex) {
             if (isJavaVersionAtMost(JAVA_14)) {
@@ -571,8 +567,8 @@ public class JCESecurityModuleTest {
         byte[] encryptedKey = new byte[2];
         try {
             new JCESecurityModule().importKeyImpl((short) 100, "testJCESecurityModuleKeyType", encryptedKey, new SecureDESKey(
-                    (short) 100, "testJCESecurityModuleKeyType", "testJCESecurityModuleKeyHexString1",
-                    "testJCESecurityModuleKeyCheckValueHexString1"), true);
+                    (short) 100, "testJCESecurityModuleKeyType", "FEFFFCFFECFFFFFFFDFFFFFFFEFFFFFFF1",
+                    "FEFFFCFFECFFFFFFFDFFFFFFFFECFFFFFEFEFFFFFFF1"), true);
             fail("Expected NullPointerException to be thrown");
         } catch (NullPointerException ex) {
             if (isJavaVersionAtMost(JAVA_14)) {
@@ -600,7 +596,7 @@ public class JCESecurityModuleTest {
     @Test
     public void testImportPINImplThrowsNullPointerException() throws Throwable {
         try {
-            new JCESecurityModule().importPINImpl(new EncryptedPIN("testJCESecurityModulePinBlockHexString", (byte) 0,
+            new JCESecurityModule().importPINImpl(new EncryptedPIN("FEFFFCFFECFFFFFFFDFFFFFFFFFCFFFFFFFFFF", (byte) 0,
                     "testJCESecurityModuleAccountNumber"), null);
             fail("Expected NullPointerException to be thrown");
         } catch (NullPointerException ex) {
@@ -616,7 +612,7 @@ public class JCESecurityModuleTest {
     public void testImportPINImplThrowsNullPointerException1() throws Throwable {
         byte[] keyBytes = new byte[0];
         try {
-            new JCESecurityModule().importPINImpl(new EncryptedPIN("testJCESecurityModulePinBlockHexString", (byte) 0,
+            new JCESecurityModule().importPINImpl(new EncryptedPIN("FEFFFCFFECFFFFFFFDFFFFFFFFFCFFFFFFFFFF", (byte) 0,
                     "testJCESecurityModuleAccountNumber"), new SecureDESKey((short) 100, "testJCESecurityModuleKeyType", keyBytes,
                     "testString".getBytes()));
             fail("Expected NullPointerException to be thrown");

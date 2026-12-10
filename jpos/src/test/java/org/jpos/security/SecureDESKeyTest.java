@@ -35,8 +35,8 @@ public class SecureDESKeyTest {
     static final byte[] kcv1 = new byte[1];
     static final short  length = (short) 100;
     static final String keyType = "Key-Type123";
-    static final String keyHEX  = "testKeyHEX";
-    static final String kcvHEX  = "testKeyKCV_HEX";
+    static final String keyHEX  = "0123456789";
+    static final String kcvHEX  = "123456789ABCD";
 
     @Test
     public void testConstructor() throws Throwable {
@@ -96,7 +96,7 @@ public class SecureDESKeyTest {
     @Test
     public void testConstructorThrowsNullPointerException() throws Throwable {
         assertThrows(NullPointerException.class, () -> {
-            new SecureDESKey(length, keyType, null, "testSecureDESKeyKeyCheckValueHexString");
+            new SecureDESKey(length, keyType, null, "FEFFFEFFFEDEFFFFFEFCFEFFFAFFFFFFFFFFFF");
         });
     }
 

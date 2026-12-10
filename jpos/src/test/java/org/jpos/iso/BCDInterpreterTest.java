@@ -41,37 +41,35 @@ public class BCDInterpreterTest {
     @Test
     public void testInterpret() throws Throwable {
         byte[] b = new byte[3];
-        BCDInterpreter.RIGHT_PADDED_F.interpret(" ", b, 0);
-        // changed in 1.6.8
-        assertEquals((byte) 15, b[0], "b[0]");
+        assertThrows(IllegalArgumentException.class, () -> BCDInterpreter.RIGHT_PADDED_F.interpret(" ", b, 0));
 
     }
 
     @Test
     public void testInterpret1() throws Throwable {
         byte[] b = new byte[4];
-        BCDInterpreter.RIGHT_PADDED_F.interpret("", b, 100);
-        assertTrue(true, "Test completed without Exception");
+        assertThrows(IndexOutOfBoundsException.class, () -> BCDInterpreter.RIGHT_PADDED_F.interpret("", b, 100));
+
     }
 
     @Test
     public void testInterpret2() throws Throwable {
         byte[] b = new byte[3];
         b[2] = (byte) -87;
-        BCDInterpreter.RIGHT_PADDED_F.interpret(" ", b, 0);
-        assertTrue(true, "Test completed without Exception");
+        assertThrows(IllegalArgumentException.class, () -> BCDInterpreter.RIGHT_PADDED_F.interpret(" ", b, 0));
+
     }
 
     @Test
     public void testInterpret3() throws Throwable {
         byte[] b = new byte[2];
-        BCDInterpreter.LEFT_PADDED.interpret("", b, 100);
-        assertTrue(true, "Test completed without Exception");
+        assertThrows(IndexOutOfBoundsException.class, () -> BCDInterpreter.LEFT_PADDED.interpret("", b, 100));
+
     }
 
     @Test
     public void testInterpretThrowsArrayIndexOutOfBoundsException() throws Throwable {
-        assertThrows(ArrayIndexOutOfBoundsException.class, () -> {
+        assertThrows(IndexOutOfBoundsException.class, () -> {
             byte[] b = new byte[1];
             BCDInterpreter.RIGHT_PADDED_F.interpret("testBCDInterpreterData", b, 100);
         });
@@ -93,7 +91,7 @@ public class BCDInterpreterTest {
 
     @Test
     public void testUninterpretThrowsArrayIndexOutOfBoundsException() throws Throwable {
-        assertThrows(ArrayIndexOutOfBoundsException.class, () -> {
+        assertThrows(IndexOutOfBoundsException.class, () -> {
             byte[] rawData = new byte[3];
             BCDInterpreter.RIGHT_PADDED_F.uninterpret(rawData, 100, 1000);
         });
@@ -101,7 +99,7 @@ public class BCDInterpreterTest {
 
     @Test
     public void testUninterpretThrowsNegativeArraySizeException() throws Throwable {
-        assertThrows(NegativeArraySizeException.class, () -> {
+        assertThrows(IndexOutOfBoundsException.class, () -> {
             byte[] rawData = new byte[0];
             BCDInterpreter.LEFT_PADDED.uninterpret(rawData, 100, -1);
         });

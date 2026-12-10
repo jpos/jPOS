@@ -878,7 +878,7 @@ public class ISOMsg2Test {
     public void testSet2() throws Throwable {
         ISOMsg iSOMsg = new ISOMsg("testISOMsgMti");
         iSOMsg.setPackager(new X92Packager());
-        iSOMsg.set(64, "testISOMsgValue1");
+        iSOMsg.set(64, "0123456789ABCDEF");
         assertEquals(2, iSOMsg.fields.size(), "iSOMsg.fields.size()");
         assertEquals(64, iSOMsg.maxField, "iSOMsg.maxField");
         assertTrue(iSOMsg.dirty, "iSOMsg.dirty");

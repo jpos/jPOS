@@ -129,7 +129,7 @@ public class BaseSMAdapterTest {
     public void testGenerateCBC_MACThrowsSMException1() throws Throwable {
         assertThrows(SMException.class, () -> {
             new BaseSMAdapter().generateCBC_MAC(null, new SecureDESKey((short) 100, "testBaseSMAdapterKeyType",
-                    "testBaseSMAdapterKeyHexString1", "testBaseSMAdapterKeyCheckValueHexString1"));
+                    "FEFFBAFEFFADFFFEFFFFFEFFFFFFF1", "FEFFBAFEFFADFFFEFFFFFFECFFFFFEFEFFFFFFF1"));
         });
     }
 
@@ -199,7 +199,7 @@ public class BaseSMAdapterTest {
     public void testImportKeyThrowsSMException2() throws Throwable {
         assertThrows(SMException.class, () -> {
             new BaseSMAdapter().importKey((short) 100, "testBaseSMAdapterKeyType", null, new SecureDESKey((short) 100,
-                    "testBaseSMAdapterKeyType", "testBaseSMAdapterKeyHexString1", "testBaseSMAdapterKeyCheckValueHexString1"), true);
+                    "testBaseSMAdapterKeyType", "FEFFBAFEFFADFFFEFFFFFEFFFFFFF1", "FEFFBAFEFFADFFFEFFFFFFECFFFFFEFEFFFFFFF1"), true);
         });
     }
 
@@ -246,7 +246,7 @@ public class BaseSMAdapterTest {
                 "testBaseSMAdapterPrefix"), new Logger(), "testBaseSMAdapterRealm");
         try {
             baseSMAdapter.translatePINImpl(new EncryptedPIN(), new SecureDESKey((short) 100, "testBaseSMAdapterKeyType",
-                    "testBaseSMAdapterKeyHexString1", "testBaseSMAdapterKeyCheckValueHexString1"), new SecureDESKey(), (byte) 0);
+                    "FEFFBAFEFFADFFFEFFFFFEFFFFFFF1", "FEFFBAFEFFADFFFEFFFFFFECFFFFFEFEFFFFFFF1"), new SecureDESKey(), (byte) 0);
             fail("Expected SMException to be thrown");
         } catch (SMException ex) {
             assertEquals("Operation not supported in: org.jpos.security.BaseSMAdapter", ex.getMessage(), "ex.getMessage()");

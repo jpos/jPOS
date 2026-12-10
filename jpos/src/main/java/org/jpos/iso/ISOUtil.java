@@ -28,6 +28,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.BitSet;
 import java.util.List;
+import java.util.Objects;
 import java.util.Random;
 import java.util.StringJoiner;
 import java.util.StringTokenizer;
@@ -150,7 +151,10 @@ public class ISOUtil {
      * @return EBCDIC-encoded byte array
      */
     public static byte[] asciiToEbcdic(String s) {
-        return EBCDIC.encode(s).array();
+        ByteBuffer encoded = EBCDIC.encode(s);
+        byte[] result = new byte[encoded.remaining()];
+        encoded.get(result);
+        return result;
     }
 
     /**
@@ -160,7 +164,7 @@ public class ISOUtil {
      * @return EBCDIC-encoded byte array
      */
     public static byte[] asciiToEbcdic(byte[] a) {
-        return EBCDIC.encode(new String(a, CHARSET)).array();
+        return asciiToEbcdic(new String(a, CHARSET));
     }
 
     /**
@@ -171,7 +175,8 @@ public class ISOUtil {
      * @param offset start offset in the destination array
      */
     public static void asciiToEbcdic(String s, byte[] e, int offset) {
-        System.arraycopy (asciiToEbcdic(s), 0, e, offset, s.length());
+        byte[] encoded = asciiToEbcdic(s);
+        System.arraycopy(encoded, 0, e, offset, encoded.length);
     }
 
     /**
@@ -305,16 +310,38 @@ public class ISOUtil {
         return data;
     }
 
+    private static void validateBcd(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if ((c < '0' || c > '9') && c != '=')
+                throw new IllegalArgumentException("Invalid BCD character");
+        }
+    }
+
+    private static int hexDigit(char c) {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        throw new IllegalArgumentException("Invalid hexadecimal character");
+    }
+
     /**
-     * converts to BCD
+     * Converts ASCII digits and the track separator {@code =} to BCD.
+     * Invalid characters are rejected rather than truncated to a nibble.
+     * All validation completes before the destination is modified.
      * @param s - the number
      * @param padLeft - flag indicating left/right padding
-     * @param d The byte array to copy into.
+     * @param d destination; encoded nibbles are bitwise-ORed into its existing bytes
      * @param offset Where to start copying into.
-     * @return BCD representation of the number
+     * @return the destination array
+     * @throws NullPointerException if the source or destination is null
+     * @throws IndexOutOfBoundsException if the destination slice is invalid
+     * @throws IllegalArgumentException if a character is not an ASCII digit or {@code =}
      */
     public static byte[] str2bcd(String s, boolean padLeft, byte[] d, int offset) {
         int len = s.length();
+        Objects.checkFromIndexSize(offset, len / 2 + len % 2, d.length);
+        validateBcd(s);
         int start = (len & 1) == 1 && padLeft ? 1 : 0;
         for (int i=start; i < len+start; i++) 
             d [offset + (i >> 1)] |= s.charAt(i-start)-'0' << ((i & 1) == 1 ? 0 : 4);
@@ -338,18 +365,20 @@ public class ISOUtil {
     }
 
     /**
-     * converts to BCD
+     * Converts ASCII digits and the track separator {@code =} to BCD.
+     * Invalid characters are rejected rather than truncated to a nibble.
      * @param s - the number
      * @param padLeft - flag indicating left/right padding
      * @return BCD representation of the number
      */
     public static byte[] str2bcd(String s, boolean padLeft) {
         int len = s.length();
-        byte[] d = new byte[ len+1 >> 1 ];
+        byte[] d = new byte[len / 2 + len % 2];
         return str2bcd(s, padLeft, d, 0);
     }
     /**
-     * converts to BCD
+     * Converts ASCII digits and the track separator {@code =} to BCD.
+     * Invalid characters are rejected rather than truncated to a nibble.
      * @param s - the number
      * @param padLeft - flag indicating left/right padding
      * @param fill - fill value
@@ -357,7 +386,8 @@ public class ISOUtil {
      */
     public static byte[] str2bcd(String s, boolean padLeft, byte fill) {
         int len = s.length();
-        byte[] d = new byte[ len+1 >> 1 ];
+        validateBcd(s);
+        byte[] d = new byte[len / 2 + len % 2];
         if (d.length > 0) {
             if (padLeft)
                 d[0] = (byte) ((fill & 0xF) << 4);
@@ -371,16 +401,25 @@ public class ISOUtil {
         return d;
     }
     /**
-     * converts a BCD representation of a number to a String
+     * Converts BCD digits to a String, mapping nibble D to {@code =}.
+     * Only data nibbles are validated; an odd-length padding nibble is ignored.
+     * Nibbles A, B, C, E and F in the data are rejected. Use {@link #hex2str}
+     * for hexadecimal data instead.
      * @param b - BCD representation
      * @param offset - starting offset
      * @param len - BCD field len
      * @param padLeft - was padLeft packed?
      * @return the String representation of the number
+     * @throws NullPointerException if the array is null, including for an empty slice
+     * @throws IndexOutOfBoundsException if the slice is invalid
+     * @throws IllegalArgumentException if a data nibble is not decimal or D
      */
     public static String bcd2str(byte[] b, int offset,
                         int len, boolean padLeft)
     {
+        Objects.requireNonNull(b);
+        if (len < 0) throw new IndexOutOfBoundsException("Negative length");
+        Objects.checkFromIndexSize(offset, len / 2 + len % 2, b.length);
         StringBuilder d = new StringBuilder(len);
         int start = (len & 1) == 1 && padLeft ? 1 : 0;
         for (int i=start; i < len+start; i++) {
@@ -389,6 +428,8 @@ public class ISOUtil {
                     b[offset+ (i>>1)] >> shift & 0x0F, 16);
             if (c == 'd')
                 c = '=';
+            else if (c > '9')
+                throw new IllegalArgumentException("Invalid BCD data nibble");
             d.append (Character.toUpperCase (c));
         }
         return d.toString();
@@ -404,6 +445,9 @@ public class ISOUtil {
     public static String hex2str(byte[] b, int offset,
                                  int len, boolean padLeft)
     {
+        Objects.requireNonNull(b);
+        if (len < 0) throw new IndexOutOfBoundsException("Negative length");
+        Objects.checkFromIndexSize(offset, len / 2 + len % 2, b.length);
         StringBuilder d = new StringBuilder(len);
         int start = (len & 1) == 1 && padLeft ? 1 : 0;
 
@@ -506,6 +550,7 @@ public class ISOUtil {
      * @return String representation
      */
     public static String hexString(byte[] b, int offset, int len) {
+        Objects.checkFromIndexSize(offset, len, b.length);
         StringBuilder d = new StringBuilder(len * 2);
         len += offset;
         for (int i=offset; i<len; i++) {
@@ -770,11 +815,14 @@ public class ISOUtil {
      * @return  byte[len]
      */
     public static byte[] hex2byte (byte[] b, int offset, int len) {
+        Objects.requireNonNull(b);
+        if (len < 0 || len > Integer.MAX_VALUE / 2)
+            throw new IndexOutOfBoundsException("Invalid length");
+        Objects.checkFromIndexSize(offset, len * 2, b.length);
         byte[] d = new byte[len];
-        for (int i=0; i<len*2; i++) {
-            int shift = i%2 == 1 ? 0 : 4;
-            d[i>>1] |= Character.digit((char) b[offset+i], 16) << shift;
-        }
+        for (int i = 0; i < len; i++)
+            d[i] = (byte) ((hexDigit((char) (b[offset + i * 2] & 0xff)) << 4)
+                | hexDigit((char) (b[offset + i * 2 + 1] & 0xff)));
         return d;
     }
     /**
@@ -788,17 +836,19 @@ public class ISOUtil {
     /**
      * Converts a hex string into a byte array
      * @param s source string (with Hex representation)
-     * @param charset character set to be used
+     * Odd-length strings have an implicit leading zero nibble.
+     * @param charset retained for compatibility; ignored (the String characters are parsed directly)
      * @return byte array
+     * @throws NullPointerException if the string is null
+     * @throws IllegalArgumentException if a character is not ASCII hexadecimal
      */
     public static byte[] hex2byte (String s, Charset charset) {
-        if (charset == null) charset = CHARSET;
-        if (s.length() % 2 == 0) {
-            return hex2byte (s.getBytes(charset), 0, s.length() >> 1);
-        } else {
-        	// Padding left zero to make it even size #Bug raised by tommy
-        	return hex2byte("0"+s, charset);
-        }
+        int len = s.length();
+        byte[] result = new byte[len / 2 + len % 2];
+        int start = len % 2;
+        for (int i = 0; i < len; i++)
+            result[(i + start) / 2] |= (byte) (hexDigit(s.charAt(i)) << (((i + start) & 1) == 0 ? 4 : 0));
+        return result;
     }
 
     /**

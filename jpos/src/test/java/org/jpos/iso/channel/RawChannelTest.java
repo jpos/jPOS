@@ -155,7 +155,7 @@ public class RawChannelTest {
     @Test
     public void testSetHeader() throws Throwable {
         RawChannel rawChannel = new RawChannel();
-        rawChannel.setHeader("testRawChannelHeader");
+        rawChannel.setHeader("12345678901234567890");
         assertEquals(10, rawChannel.getHeader().length, "rawChannel.getHeader().length");
     }
 

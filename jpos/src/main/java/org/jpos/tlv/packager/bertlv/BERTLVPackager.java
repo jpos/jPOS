@@ -522,8 +522,15 @@ public abstract class BERTLVPackager extends GenericPackager {
         switch (dataFormat) {
             case COMPRESSED_NUMERIC:
                 uninterpretLength = getUninterpretLength(dataLength, bcdInterpreterRightPaddedF);
+                // Compressed numeric values use trailing F nibbles as padding, not data.
+                while (uninterpretLength > 0) {
+                    int i = uninterpretLength - 1;
+                    int nibble = (tlvData[i / 2] >> ((i & 1) == 0 ? 4 : 0)) & 0x0f;
+                    if (nibble != 0x0f) break;
+                    uninterpretLength--;
+                }
                 unpackedValue = bcdInterpreterRightPaddedF.uninterpret(tlvData, 0, uninterpretLength);
-                value = new ISOField(subFieldNumber, ISOUtil.unPadRight(unpackedValue, 'F'));
+                value = new ISOField(subFieldNumber, unpackedValue);
                 break;
             case PACKED_NUMERIC:
                 uninterpretLength = getUninterpretLength(dataLength, bcdInterpreterLeftPaddedZero);

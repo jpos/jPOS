@@ -151,8 +151,7 @@ public class ISOUtilTest {
     @Test
     public void testBcd2str() throws Throwable {
         byte[] b = new byte[0];
-        String result = ISOUtil.bcd2str(b, 100, 0, true);
-        assertEquals("", result, "result");
+        assertThrows(IndexOutOfBoundsException.class, () -> ISOUtil.bcd2str(b, 100, 0, true));
     }
 
     @Test
@@ -166,8 +165,7 @@ public class ISOUtilTest {
     public void testBcd2str2() throws Throwable {
         byte[] b = new byte[2];
         b[0] = (byte) -61;
-        String result = ISOUtil.bcd2str(b, 0, 1, false);
-        assertEquals("C", result, "result");
+        assertThrows(IllegalArgumentException.class, () -> ISOUtil.bcd2str(b, 0, 1, false));
     }
 
     @Test
@@ -182,8 +180,7 @@ public class ISOUtilTest {
     public void testBcd2str4() throws Throwable {
         byte[] b = new byte[2];
         b[0] = (byte) -31;
-        String result = ISOUtil.bcd2str(b, 0, 1, false);
-        assertEquals("E", result, "result");
+        assertThrows(IllegalArgumentException.class, () -> ISOUtil.bcd2str(b, 0, 1, false));
     }
 
     @Test
@@ -197,13 +194,12 @@ public class ISOUtilTest {
     public void testBcd2str6() throws Throwable {
         byte[] b = new byte[3];
         b[1] = (byte) 14;
-        String result = ISOUtil.bcd2str(b, 0, 3, true);
-        assertEquals("00E", result, "result");
+        assertThrows(IllegalArgumentException.class, () -> ISOUtil.bcd2str(b, 0, 3, true));
     }
 
     @Test
     public void testBcd2strThrowsArrayIndexOutOfBoundsException() throws Throwable {
-        assertThrows(ArrayIndexOutOfBoundsException.class, () -> {
+        assertThrows(IndexOutOfBoundsException.class, () -> {
             byte[] b = new byte[41];
             b[25] = (byte) -100;
             b[30] = (byte) 13;
@@ -214,7 +210,7 @@ public class ISOUtilTest {
 
     @Test
     public void testBcd2strThrowsArrayIndexOutOfBoundsException1() throws Throwable {
-        assertThrows(ArrayIndexOutOfBoundsException.class, () -> {
+        assertThrows(IndexOutOfBoundsException.class, () -> {
             byte[] b = new byte[41];
             b[25] = (byte) -100;
             b[30] = (byte) 13;
@@ -225,7 +221,7 @@ public class ISOUtilTest {
 
     @Test
     public void testBcd2strThrowsArrayIndexOutOfBoundsException2() throws Throwable {
-        assertThrows(ArrayIndexOutOfBoundsException.class, () -> {
+        assertThrows(IndexOutOfBoundsException.class, () -> {
             byte[] b = new byte[25];
             b[2] = (byte) -63;
             b[3] = (byte) 62;
@@ -236,7 +232,7 @@ public class ISOUtilTest {
 
     @Test
     public void testBcd2strThrowsArrayIndexOutOfBoundsException3() throws Throwable {
-        assertThrows(ArrayIndexOutOfBoundsException.class, () -> {
+        assertThrows(IndexOutOfBoundsException.class, () -> {
             byte[] b = new byte[41];
             b[25] = (byte) -100;
             b[35] = (byte) -29;
@@ -246,7 +242,7 @@ public class ISOUtilTest {
 
     @Test
     public void testBcd2strThrowsArrayIndexOutOfBoundsException4() throws Throwable {
-        assertThrows(ArrayIndexOutOfBoundsException.class, () -> {
+        assertThrows(IndexOutOfBoundsException.class, () -> {
             byte[] b = new byte[2];
             b[1] = (byte) 28;
             ISOUtil.bcd2str(b, 0, 27, true);
@@ -255,7 +251,7 @@ public class ISOUtilTest {
 
     @Test
     public void testBcd2strThrowsArrayIndexOutOfBoundsException5() throws Throwable {
-        assertThrows(ArrayIndexOutOfBoundsException.class, () -> {
+        assertThrows(IndexOutOfBoundsException.class, () -> {
             byte[] b = new byte[25];
             b[2] = (byte) -63;
             b[3] = (byte) 62;
@@ -265,7 +261,7 @@ public class ISOUtilTest {
 
     @Test
     public void testBcd2strThrowsNegativeArraySizeException() throws Throwable {
-        assertThrows(NegativeArraySizeException.class, () -> {
+        assertThrows(IndexOutOfBoundsException.class, () -> {
             byte[] b = new byte[3];
             ISOUtil.bcd2str(b, 100, -1, true);
         });
@@ -2951,16 +2947,13 @@ public class ISOUtilTest {
     @Test
     public void testHex2byte() throws Throwable {
         byte[] b = new byte[3];
-        byte[] result = ISOUtil.hex2byte(b, 0, 1);
-        assertEquals(1, result.length, "result.length");
-        assertEquals((byte) -1, result[0], "result[0]");
+        assertThrows(IllegalArgumentException.class, () -> ISOUtil.hex2byte(b, 0, 1));
     }
 
     @Test
     public void testHex2byte1() throws Throwable {
         byte[] b = new byte[3];
-        byte[] result = ISOUtil.hex2byte(b, 100, 0);
-        assertEquals(0, result.length, "result.length");
+        assertThrows(IndexOutOfBoundsException.class, () -> ISOUtil.hex2byte(b, 100, 0));
     }
 
     @Test
@@ -2971,29 +2964,18 @@ public class ISOUtilTest {
 
     @Test
     public void testHex2byte3() throws Throwable {
-        byte[] result = ISOUtil.hex2byte("testISOUtils");
-        assertEquals(6, result.length, "result.length");
-        assertEquals((byte) -2, result[0], "result[0]");
+        assertThrows(IllegalArgumentException.class, () -> ISOUtil.hex2byte("testISOUtils"));
     }
 
     @Test
     public void testHex2byteThrowsArrayIndexOutOfBoundsException() throws Throwable {
         byte[] b = new byte[3];
-        try {
-            ISOUtil.hex2byte(b, 0, 100);
-            fail("Expected ArrayIndexOutOfBoundsException to be thrown");
-        } catch (ArrayIndexOutOfBoundsException ex) {
-            if (isJavaVersionAtMost(JAVA_10)) {
-                assertEquals("3", ex.getMessage(), "ex.getMessage()");
-            } else {
-                assertEquals("Index 3 out of bounds for length 3", ex.getMessage(), "ex.getMessage()");
-            }
-        }
+        assertThrows(IndexOutOfBoundsException.class, () -> ISOUtil.hex2byte(b, 0, 100));
     }
 
     @Test
     public void testHex2byteThrowsNegativeArraySizeException() throws Throwable {
-        assertThrows(NegativeArraySizeException.class, () -> {
+        assertThrows(IndexOutOfBoundsException.class, () -> {
             byte[] b = new byte[1];
             ISOUtil.hex2byte(b, 100, -1);
         });
@@ -3015,8 +2997,7 @@ public class ISOUtilTest {
 
     @Test
     public void testHex2byteThrowsRuntimeException() throws Throwable {
-        byte[] result = ISOUtil.hex2byte("testISOUtils1");
-        assertNotNull(result);
+        assertThrows(IllegalArgumentException.class, () -> ISOUtil.hex2byte("testISOUtils1"));
     }
 
     @Test
@@ -3457,7 +3438,7 @@ public class ISOUtilTest {
 
     @Test
     public void testHexor1() throws Throwable {
-        String result = ISOUtil.hexor("testISOUtilOp1", "testISOUtilOp2");
+        String result = ISOUtil.hexor("00000000000001", "00000000000002");
         assertEquals("00000000000003", result, "result");
     }
 
@@ -3471,8 +3452,7 @@ public class ISOUtilTest {
     @Test
     public void testHexString1() throws Throwable {
         byte[] b = new byte[3];
-        String result = ISOUtil.hexString(b, 100, 0);
-        assertEquals("", result, "result");
+        assertThrows(IndexOutOfBoundsException.class, () -> ISOUtil.hexString(b, 100, 0));
     }
 
     @Test
@@ -3492,36 +3472,18 @@ public class ISOUtilTest {
     @Test
     public void testHexStringThrowsArrayIndexOutOfBoundsException() throws Throwable {
         byte[] b = new byte[3];
-        try {
-            ISOUtil.hexString(b, 100, 1000);
-            fail("Expected ArrayIndexOutOfBoundsException to be thrown");
-        } catch (ArrayIndexOutOfBoundsException ex) {
-            if (isJavaVersionAtMost(JAVA_10)) {
-                assertEquals("100", ex.getMessage(), "ex.getMessage()");
-            } else {
-                assertEquals("Index 100 out of bounds for length 3", ex.getMessage(), "ex.getMessage()");
-            }
-        }
+        assertThrows(IndexOutOfBoundsException.class, () -> ISOUtil.hexString(b, 100, 1000));
     }
 
     @Test
     public void testHexStringThrowsArrayIndexOutOfBoundsException1() throws Throwable {
         byte[] b = new byte[1];
-        try {
-            ISOUtil.hexString(b, 0, 100);
-            fail("Expected ArrayIndexOutOfBoundsException to be thrown");
-        } catch (ArrayIndexOutOfBoundsException ex) {
-            if (isJavaVersionAtMost(JAVA_10)) {
-                assertEquals("1", ex.getMessage(), "ex.getMessage()");
-            } else {
-                assertEquals("Index 1 out of bounds for length 1", ex.getMessage(), "ex.getMessage()");
-            }
-        }
+        assertThrows(IndexOutOfBoundsException.class, () -> ISOUtil.hexString(b, 0, 100));
     }
 
     @Test
     public void testHexStringThrowsNegativeArraySizeException() throws Throwable {
-        assertThrows(NegativeArraySizeException.class, () -> {
+        assertThrows(IndexOutOfBoundsException.class, () -> {
             byte[] b = new byte[1];
             ISOUtil.hexString(b, 100, -1);
         });
@@ -4276,16 +4238,12 @@ public class ISOUtilTest {
 
     @Test
     public void testStr2bcd() throws Throwable {
-        byte[] result = ISOUtil.str2bcd(" ", true);
-        assertEquals(1, result.length, "result.length");
-        assertEquals((byte) -16, result[0], "result[0]");
+        assertThrows(IllegalArgumentException.class, () -> ISOUtil.str2bcd(" ", true));
     }
 
     @Test
     public void testStr2bcd1() throws Throwable {
-        byte[] result = ISOUtil.str2bcd("testISOUtils", true);
-        assertEquals(6, result.length, "result.length");
-        assertEquals((byte) 117, result[0], "result[0]");
+        assertThrows(IllegalArgumentException.class, () -> ISOUtil.str2bcd("testISOUtils", true));
     }
 
     @Test
@@ -4302,123 +4260,95 @@ public class ISOUtilTest {
 
     @Test
     public void testStr2bcd12() throws Throwable {
-        byte[] result = ISOUtil.str2bcd("testISOUtils1", true, (byte) 0);
-        assertEquals(7, result.length, "result.length");
-        assertEquals((byte) 68, result[0], "result[0]");
+        assertThrows(IllegalArgumentException.class, () -> ISOUtil.str2bcd("testISOUtils1", true, (byte) 0));
     }
 
     @Test
     public void testStr2bcd13() throws Throwable {
-        byte[] result = ISOUtil.str2bcd("testISOUtils", true, (byte) 0);
-        assertEquals(6, result.length, "result.length");
-        assertEquals((byte) 117, result[0], "result[0]");
+        assertThrows(IllegalArgumentException.class, () -> ISOUtil.str2bcd("testISOUtils", true, (byte) 0));
     }
 
     @Test
     public void testStr2bcd14() throws Throwable {
-        byte[] result = ISOUtil.str2bcd(" ", true, (byte) 0);
-        assertEquals(1, result.length, "result.length");
-        assertEquals((byte) -16, result[0], "result[0]");
+        assertThrows(IllegalArgumentException.class, () -> ISOUtil.str2bcd(" ", true, (byte) 0));
     }
 
     @Test
     public void testStr2bcd15() throws Throwable {
-        byte[] result = ISOUtil.str2bcd(" ", false, (byte) 0);
-        assertEquals(1, result.length, "result.length");
-        assertEquals((byte) 0, result[0], "result[0]");
+        assertThrows(IllegalArgumentException.class, () -> ISOUtil.str2bcd(" ", false, (byte) 0));
     }
 
     @Test
     public void testStr2bcd16() throws Throwable {
-        byte[] result = ISOUtil.str2bcd("testISOUtils1", false, (byte) 0);
-        assertEquals(7, result.length, "result.length");
-        assertEquals((byte) 117, result[0], "result[0]");
+        assertThrows(IllegalArgumentException.class, () -> ISOUtil.str2bcd("testISOUtils1", false, (byte) 0));
     }
 
     @Test
     public void testStr2bcd2() throws Throwable {
         byte[] d = new byte[0];
-        byte[] result = ISOUtil.str2bcd("", true, d, 100);
-        assertSame(d, result, "result");
+        assertThrows(IndexOutOfBoundsException.class, () -> ISOUtil.str2bcd("", true, d, 100));
+        assertArrayEquals(new byte[d.length], d, "destination unchanged");
     }
 
     @Test
     public void testStr2bcd3() throws Throwable {
         byte[] d = new byte[1];
-        byte[] result = ISOUtil.str2bcd("", true, d, 100);
-        assertSame(d, result, "result");
-        assertEquals((byte) 0, d[0], "d[0]");
+        assertThrows(IndexOutOfBoundsException.class, () -> ISOUtil.str2bcd("", true, d, 100));
+        assertArrayEquals(new byte[d.length], d, "destination unchanged");
     }
 
     @Test
     public void testStr2bcd4() throws Throwable {
         byte[] d = new byte[2];
-        byte[] result = ISOUtil.str2bcd("3Ch", true, d, 0);
-        assertEquals((byte) 3, d[0], "d[0]");
-        assertSame(d, result, "result");
+        assertThrows(IllegalArgumentException.class, () -> ISOUtil.str2bcd("3Ch", true, d, 0));
+        assertArrayEquals(new byte[d.length], d, "destination unchanged");
     }
 
     @Test
     public void testStr2bcd5() throws Throwable {
         byte[] d = new byte[2];
-        byte[] result = ISOUtil.str2bcd(" ", false, d, 0);
-        assertSame(d, result, "result");
-        assertEquals((byte) 0, d[0], "d[0]");
+        assertThrows(IllegalArgumentException.class, () -> ISOUtil.str2bcd(" ", false, d, 0));
+        assertArrayEquals(new byte[d.length], d, "destination unchanged");
     }
 
     @Test
     public void testStr2bcd6() throws Throwable {
         byte[] d = new byte[69];
-        byte[] result = ISOUtil.str2bcd("testISOUtils1", false, d, 0);
-        assertEquals((byte) 117, d[0], "d[0]");
-        assertSame(d, result, "result");
+        assertThrows(IllegalArgumentException.class, () -> ISOUtil.str2bcd("testISOUtils1", false, d, 0));
+        assertArrayEquals(new byte[d.length], d, "destination unchanged");
     }
 
     @Test
     public void testStr2bcd7() throws Throwable {
         byte[] d = new byte[2];
-        byte[] result = ISOUtil.str2bcd(" ", true, d, 0);
-        assertEquals((byte) -16, d[0], "d[0]");
-        assertSame(d, result, "result");
+        assertThrows(IllegalArgumentException.class, () -> ISOUtil.str2bcd(" ", true, d, 0));
+        assertArrayEquals(new byte[d.length], d, "destination unchanged");
     }
 
     @Test
     public void testStr2bcd8() throws Throwable {
         byte[] d = new byte[4];
-        byte[] result = ISOUtil.str2bcd("2C", true, d, 0);
-        assertEquals((byte) 51, d[0], "d[0]");
-        assertSame(d, result, "result");
+        assertThrows(IllegalArgumentException.class, () -> ISOUtil.str2bcd("2C", true, d, 0));
+        assertArrayEquals(new byte[d.length], d, "destination unchanged");
     }
 
     @Test
     public void testStr2bcd9() throws Throwable {
-        byte[] result = ISOUtil.str2bcd(" ", false);
-        assertEquals(1, result.length, "result.length");
-        assertEquals((byte) 0, result[0], "result[0]");
+        assertThrows(IllegalArgumentException.class, () -> ISOUtil.str2bcd(" ", false));
     }
 
     @Test
     public void testStr2bcdThrowsArrayIndexOutOfBoundsException() throws Throwable {
         byte[] d = new byte[2];
-        try {
-            ISOUtil.str2bcd("testISOUtils1", true, d, 0);
-            fail("Expected ArrayIndexOutOfBoundsException to be thrown");
-        } catch (ArrayIndexOutOfBoundsException ex) {
-            assertEquals((byte) 68, d[0], "d[0]");
-            // assertEquals("ex.getMessage()", "2", ex.getMessage());
-        }
+        assertThrows(IndexOutOfBoundsException.class, () -> ISOUtil.str2bcd("testISOUtils1", true, d, 0));
+        assertArrayEquals(new byte[d.length], d, "destination unchanged");
     }
 
     @Test
     public void testStr2bcdThrowsArrayIndexOutOfBoundsException1() throws Throwable {
         byte[] d = new byte[2];
-        try {
-            ISOUtil.str2bcd("testISOUtils1", false, d, 0);
-            fail("Expected ArrayIndexOutOfBoundsException to be thrown");
-        } catch (ArrayIndexOutOfBoundsException ex) {
-            assertEquals((byte) 117, d[0], "d[0]");
-            // assertEquals("ex.getMessage()", "2", ex.getMessage());
-        }
+        assertThrows(IndexOutOfBoundsException.class, () -> ISOUtil.str2bcd("testISOUtils1", false, d, 0));
+        assertArrayEquals(new byte[d.length], d, "destination unchanged");
     }
 
     @Test
@@ -4436,30 +4366,21 @@ public class ISOUtilTest {
     @Test
     public void testStr2bcdThrowsArrayIndexOutOfBoundsException2() throws Throwable {
         byte[] d = new byte[2];
-        try {
-            ISOUtil.str2bcd("testISOUtils", true, d, 0);
-            fail("Expected ArrayIndexOutOfBoundsException to be thrown");
-        } catch (ArrayIndexOutOfBoundsException ex) {
-            assertEquals((byte) 117, d[0], "d[0]");
-            // assertEquals("ex.getMessage()", "2", ex.getMessage());
-        }
+        assertThrows(IndexOutOfBoundsException.class, () -> ISOUtil.str2bcd("testISOUtils", true, d, 0));
+        assertArrayEquals(new byte[d.length], d, "destination unchanged");
     }
 
     @Test
     public void testStr2bcdThrowsArrayIndexOutOfBoundsException3() throws Throwable {
         byte[] a = new byte[1];
         byte[] d = ISOUtil.asciiToEbcdic(a);
-        try {
-            ISOUtil.str2bcd("testISOUtils1", true, d, 0);
-            fail("Expected ArrayIndexOutOfBoundsException to be thrown");
-        } catch (ArrayIndexOutOfBoundsException ex) {
-            assertEquals((byte) 68, d[0], "d[0]");
-        }
+        assertThrows(IndexOutOfBoundsException.class, () -> ISOUtil.str2bcd("testISOUtils1", true, d, 0));
+        assertArrayEquals(new byte[d.length], d, "destination unchanged");
     }
 
     @Test
     public void testStr2bcdThrowsArrayIndexOutOfBoundsException4() throws Throwable {
-        assertThrows(ArrayIndexOutOfBoundsException.class, () -> {
+        assertThrows(IndexOutOfBoundsException.class, () -> {
             byte[] d = new byte[2];
             ISOUtil.str2bcd("testISOUtils1", false, d, 100);
         });
@@ -4724,7 +4645,7 @@ public class ISOUtilTest {
     @Test
     public void testXor() throws Throwable {
         byte[] op2 = new byte[0];
-        byte[] result = ISOUtil.xor(ISOUtil.str2bcd("testISOUtils", true), op2);
+        byte[] result = ISOUtil.xor(ISOUtil.str2bcd("123456789012", true), op2);
         assertEquals(0, result.length, "result.length");
     }
 
