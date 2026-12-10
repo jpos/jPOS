@@ -173,6 +173,8 @@ public class GZIPChannel extends BaseChannel {
         if (header[2] != 8)
             throw new ZipException("Unsupported compression method");
         int flags = header[3] & 0xFF;
+        if ((flags & 0xE0) != 0)
+            throw new ZipException("Reserved GZIP header flags are set");
         if ((flags & FEXTRA) != 0) {
             byte[] xlen = new byte[2];
             in.readFully(xlen);

@@ -39,6 +39,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.zip.CRC32;
 import java.util.zip.Deflater;
 import java.util.zip.GZIPOutputStream;
+import java.util.zip.ZipException;
 
 import org.jpos.iso.ISOPackager;
 import org.jpos.iso.packager.Base1Packager;
@@ -46,6 +47,8 @@ import org.jpos.iso.packager.CTCSubFieldPackager;
 import org.jpos.iso.packager.GenericPackager;
 import org.jpos.iso.packager.GenericValidatingPackager;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 public class GZIPChannelTest {
 
@@ -274,6 +277,18 @@ public class GZIPChannelTest {
 
         assertThrows(IOException.class,
           () -> channel.getMessage(new byte[payload.length], 0, payload.length));
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = { 0x20, 0x40, 0x80 })
+    public void testGetMessageRejectsReservedHeaderFlag(int flag) throws Exception {
+        byte[] payload = "header".getBytes(StandardCharsets.UTF_8);
+        byte[] frame = frame(payload.length, payload);
+        frame[2 + 3] |= (byte) flag; // Two-byte length prefix followed by the GZIP header (FLG at offset 3).
+        TestGZIPChannel channel = new TestGZIPChannel();
+        channel.setInput(frame);
+
+        assertThrows(ZipException.class, () -> receive(channel));
     }
 
     @Test
