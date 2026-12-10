@@ -340,7 +340,7 @@ public class ISOUtil {
      */
     public static byte[] str2bcd(String s, boolean padLeft, byte[] d, int offset) {
         int len = s.length();
-        Objects.checkFromIndexSize(offset, len / 2 + len % 2, d.length);
+        Objects.checkFromIndexSize(offset, (len + 1) >>> 1, d.length);
         validateBcd(s);
         int start = (len & 1) == 1 && padLeft ? 1 : 0;
         for (int i=start; i < len+start; i++) 
@@ -373,7 +373,7 @@ public class ISOUtil {
      */
     public static byte[] str2bcd(String s, boolean padLeft) {
         int len = s.length();
-        byte[] d = new byte[len / 2 + len % 2];
+        byte[] d = new byte[(len + 1) >>> 1];
         return str2bcd(s, padLeft, d, 0);
     }
     /**
@@ -387,7 +387,7 @@ public class ISOUtil {
     public static byte[] str2bcd(String s, boolean padLeft, byte fill) {
         int len = s.length();
         validateBcd(s);
-        byte[] d = new byte[len / 2 + len % 2];
+        byte[] d = new byte[(len + 1) >>> 1];
         if (d.length > 0) {
             if (padLeft)
                 d[0] = (byte) ((fill & 0xF) << 4);
@@ -419,7 +419,7 @@ public class ISOUtil {
     {
         Objects.requireNonNull(b);
         if (len < 0) throw new IndexOutOfBoundsException("Negative length");
-        Objects.checkFromIndexSize(offset, len / 2 + len % 2, b.length);
+        Objects.checkFromIndexSize(offset, (len + 1) >>> 1, b.length);
         StringBuilder d = new StringBuilder(len);
         int start = (len & 1) == 1 && padLeft ? 1 : 0;
         for (int i=start; i < len+start; i++) {
@@ -447,7 +447,7 @@ public class ISOUtil {
     {
         Objects.requireNonNull(b);
         if (len < 0) throw new IndexOutOfBoundsException("Negative length");
-        Objects.checkFromIndexSize(offset, len / 2 + len % 2, b.length);
+        Objects.checkFromIndexSize(offset, (len + 1) >>> 1, b.length);
         StringBuilder d = new StringBuilder(len);
         int start = (len & 1) == 1 && padLeft ? 1 : 0;
 
@@ -844,7 +844,7 @@ public class ISOUtil {
      */
     public static byte[] hex2byte (String s, Charset charset) {
         int len = s.length();
-        byte[] result = new byte[len / 2 + len % 2];
+        byte[] result = new byte[(len + 1) >>> 1];
         int start = len % 2;
         for (int i = 0; i < len; i++)
             result[(i + start) / 2] |= (byte) (hexDigit(s.charAt(i)) << (((i + start) & 1) == 0 ? 4 : 0));
