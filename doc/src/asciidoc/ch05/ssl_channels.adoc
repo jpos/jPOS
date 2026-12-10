@@ -88,4 +88,11 @@ certificate chain and its DNS identity.  jPOS uses JSSE HTTPS endpoint
 identification, including standard certificate SAN and wildcard handling.  The
 optional `servername` property overrides the DNS name to verify, for example
 when the network endpoint is reached through an alias.
+
+The name is accepted when it matches any DNS entry in the certificate's Subject
+Alternative Name (SAN) extension.  The subject CN is only consulted for
+certificates that carry no DNS SAN at all.  If a host presents a certificate
+issued for a different name (for example a cluster node presenting its
+sibling's certificate), `servername` has to be one of the names actually listed
+in that certificate.
 ====
