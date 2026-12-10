@@ -167,7 +167,7 @@ public class NCCChannelTest {
         byte[] TPDU = new byte[1];
         NCCChannel nCCChannel = new NCCChannel(new ISO87BPackager(), TPDU, new ServerSocket());
         ISOMsg m = new ISOMsg(100);
-        m.setHeader(new BASE1Header("testNCCChannelSource", "testNCCChannelDestination"));
+        m.setHeader(new BASE1Header("123456", "654321"));
         try {
             nCCChannel.sendMessageHeader(m, 100);
             fail("Expected NullPointerException to be thrown");
@@ -223,7 +223,7 @@ public class NCCChannelTest {
     public void testSetHeader() throws Throwable {
         byte[] TPDU = new byte[1];
         NCCChannel nCCChannel = new NCCChannel("testNCCChannelHost", 100, new ISO93BPackager(), TPDU);
-        nCCChannel.setHeader("testNCCChannelHeader");
+        nCCChannel.setHeader("12345678901234567890");
         assertEquals(10, nCCChannel.getHeader().length, "nCCChannel.getHeader().length");
     }
 

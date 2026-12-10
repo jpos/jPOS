@@ -40,7 +40,7 @@ public class BASE1HeaderTest {
 
     @Test
     public void testConstructor1() throws Throwable {
-        BASE1Header bASE1Header = new BASE1Header("testBASE1HeaderSource", "testBASE1HeaderDestination");
+        BASE1Header bASE1Header = new BASE1Header("123456", "654321");
         assertEquals(22, bASE1Header.header.length, "bASE1Header.header.length");
     }
 
@@ -53,7 +53,7 @@ public class BASE1HeaderTest {
     @Test
     public void testConstructorThrowsArrayIndexOutOfBoundsException() throws Throwable {
         try {
-            new BASE1Header("testBASE1HeaderSource", "");
+            new BASE1Header("123456", "");
             fail("Expected ArrayIndexOutOfBoundsException to be thrown");
         } catch (ArrayIndexOutOfBoundsException ex) {
             if (isJavaVersionAtMost(JAVA_10)) {
@@ -67,7 +67,7 @@ public class BASE1HeaderTest {
     @Test
     public void testConstructorThrowsArrayIndexOutOfBoundsException1() throws Throwable {
         try {
-            new BASE1Header("", "testBASE1HeaderDestination");
+            new BASE1Header("", "654321");
             fail("Expected ArrayIndexOutOfBoundsException to be thrown");
         } catch (ArrayIndexOutOfBoundsException ex) {
             if (isJavaVersionAtMost(JAVA_10)) {
@@ -87,7 +87,7 @@ public class BASE1HeaderTest {
     @Test
     public void testConstructorThrowsNullPointerException1() throws Throwable {
         try {
-            new BASE1Header("testBASE1HeaderSource", null);
+            new BASE1Header("123456", null);
             fail("Expected NullPointerException to be thrown");
         } catch (NullPointerException ex) {
             if (isJavaVersionAtMost(JAVA_14)) {
@@ -106,7 +106,7 @@ public class BASE1HeaderTest {
         try {
             bASE1Header.getDestination();
             fail("Expected ArrayIndexOutOfBoundsException to be thrown");
-        } catch (ArrayIndexOutOfBoundsException ex) {
+        } catch (IndexOutOfBoundsException ex) {
             // assertEquals("ex.getMessage()", "5", ex.getMessage());
         }
     }
@@ -120,7 +120,7 @@ public class BASE1HeaderTest {
     @Test
     public void testGetFormatThrowsArrayIndexOutOfBoundsException() throws Throwable {
         byte[] header = new byte[2];
-        BASE1Header bASE1Header = new BASE1Header("testBASE1HeaderSource", "testBASE1HeaderDestination");
+        BASE1Header bASE1Header = new BASE1Header("123456", "654321");
         bASE1Header.unpack(header);
         try {
             bASE1Header.getFormat();
@@ -159,7 +159,7 @@ public class BASE1HeaderTest {
 
     @Test
     public void testGetRejectCode() throws Throwable {
-        BASE1Header bASE1Header = new BASE1Header("testBASE1HeaderSource", "testBASE1HeaderDestination");
+        BASE1Header bASE1Header = new BASE1Header("123456", "654321");
         byte[] header = new byte[29];
         header[22] = (byte) -118;
         bASE1Header.unpack(header);
@@ -199,7 +199,7 @@ public class BASE1HeaderTest {
         try {
             bASE1Header.getSource();
             fail("Expected ArrayIndexOutOfBoundsException to be thrown");
-        } catch (ArrayIndexOutOfBoundsException ex) {
+        } catch (IndexOutOfBoundsException ex) {
             // assertEquals("ex.getMessage()", "8", ex.getMessage());
         }
     }
@@ -265,7 +265,7 @@ public class BASE1HeaderTest {
         BASE1Header bASE1Header = new BASE1Header();
         byte[] header = new byte[8];
         bASE1Header.unpack(header);
-        bASE1Header.setDestination("testBASE1HeaderDest");
+        bASE1Header.setDestination("654321");
         assertFalse(Arrays.equals(header, bASE1Header.header), "bASE1Header.header");
     }
 
@@ -349,7 +349,7 @@ public class BASE1HeaderTest {
 
     @Test
     public void testSetFormatThrowsArrayIndexOutOfBoundsException() throws Throwable {
-        BASE1Header bASE1Header = new BASE1Header("testBASE1HeaderSource", "testBASE1HeaderDestination");
+        BASE1Header bASE1Header = new BASE1Header("123456", "654321");
         byte[] header = new byte[2];
         bASE1Header.unpack(header);
         try {
@@ -381,7 +381,7 @@ public class BASE1HeaderTest {
 
     @Test
     public void testSetLenThrowsArrayIndexOutOfBoundsException() throws Throwable {
-        BASE1Header bASE1Header = new BASE1Header("testBASE1HeaderSource", "testBASE1HeaderDestination");
+        BASE1Header bASE1Header = new BASE1Header("123456", "654321");
         byte[] header = new byte[4];
         bASE1Header.unpack(header);
         try {
@@ -399,7 +399,7 @@ public class BASE1HeaderTest {
 
     @Test
     public void testSetLenThrowsArrayIndexOutOfBoundsException1() throws Throwable {
-        BASE1Header clone = (BASE1Header) new BASE1Header("testBASE1HeaderSource", "testBASE1HeaderDestination").clone();
+        BASE1Header clone = (BASE1Header) new BASE1Header("123456", "654321").clone();
         byte[] header = new byte[3];
         clone.unpack(header);
         try {
@@ -447,7 +447,7 @@ public class BASE1HeaderTest {
         BASE1Header bASE1Header = new BASE1Header();
         byte[] header = new byte[22];
         bASE1Header.unpack(header);
-        bASE1Header.setSource("testBASE1HeaderSrc");
+        bASE1Header.setSource("123456");
         assertFalse(Arrays.equals(header, bASE1Header.header), "bASE1Header.header");
     }
 

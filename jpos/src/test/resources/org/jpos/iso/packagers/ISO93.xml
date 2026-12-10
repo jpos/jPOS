@@ -56,7 +56,7 @@
   <field id="53" value="1234567890123456" type="binary" />
   <field id="54" value="000000001000000000002000" />
   <field id="55" value="CAFEBABECAFEBABE" type="binary" />
-  <field id="56" value="EFGH" />
+  <field id="56" value="5678" />
   <field id="57" value="000" />
   <field id="58" value="123456" />
   <field id="59" value="QRST" />

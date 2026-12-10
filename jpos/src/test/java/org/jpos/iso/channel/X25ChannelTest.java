@@ -101,7 +101,7 @@ public class X25ChannelTest {
     @Test
     public void testSetHeader() throws Throwable {
         X25Channel x25Channel = new X25Channel(new PostPackager());
-        x25Channel.setHeader("testX25ChannelHeader");
+        x25Channel.setHeader("12345678901234567890");
         assertEquals(10, x25Channel.header.length, "x25Channel.header.length");
     }
 

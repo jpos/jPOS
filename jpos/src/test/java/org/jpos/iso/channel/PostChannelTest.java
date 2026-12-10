@@ -123,7 +123,7 @@ public class PostChannelTest {
     @Test
     public void testSetHeader() throws Throwable {
         PostChannel postChannel = new PostChannel();
-        postChannel.setHeader("testPostChannelHeader");
+        postChannel.setHeader("12345678901234567890");
         assertEquals(10, postChannel.getHeader().length, "postChannel.getHeader().length");
     }
 

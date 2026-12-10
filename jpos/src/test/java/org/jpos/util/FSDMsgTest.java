@@ -222,7 +222,7 @@ public class FSDMsgTest {
     @Test
     public void testGet3() throws Throwable {
         FSDMsg fSDMsg = new FSDMsg("testFSDMsgBasePath");
-        fSDMsg.get("testFSDMsgId", "B", 100, "testFSDMsgDefValue", null);
+        fSDMsg.get("testFSDMsgId", "B", 100, "12345678", null);
         assertEquals(0, fSDMsg.fields.size(), "fSDMsg.fields.size()");
     }
 
@@ -297,7 +297,7 @@ public class FSDMsgTest {
     @Test
     public void testGetHexBytes() throws Throwable {
         FSDMsg fSDMsg = new FSDMsg("testFSDMsgBasePath");
-        fSDMsg.set("testString", "testFSDMsgValue1");
+        fSDMsg.set("testString", "FE0123456789ABCD");
         byte[] result = fSDMsg.getHexBytes("testString");
         assertEquals(8, result.length, "result.length");
         assertEquals((byte) -2, result[0], "result[0]");
@@ -326,8 +326,7 @@ public class FSDMsgTest {
     public void testGetHexBytesThrowsRuntimeException() throws Throwable {
         FSDMsg fSDMsg = new FSDMsg("testFSDMsgBasePath");
         fSDMsg.set("testString", "testFSDMsgValue");
-        byte[] val = fSDMsg.getHexBytes("testString");
-        assertArrayEquals(ISOUtil.hex2byte("testFSDMsgValue"), val);
+        assertThrows(IllegalArgumentException.class, () -> fSDMsg.getHexBytes("testString"));
     }
 
     @Test

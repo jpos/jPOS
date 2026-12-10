@@ -120,7 +120,7 @@ public class PADChannelTest {
     @Test
     public void testSetHeader() throws Throwable {
         PADChannel pADChannel = new PADChannel();
-        pADChannel.setHeader("testPADChannelHeader");
+        pADChannel.setHeader("12345678901234567890");
         assertEquals(10, pADChannel.getHeader().length, "pADChannel.getHeader().length");
     }
 

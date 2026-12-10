@@ -81,7 +81,7 @@ public class BaseHeaderTest {
     @Test
     public void testDumpThrowsNullPointerException() throws Throwable {
         try {
-            new BASE1Header("testBaseHeaderSource", "testBaseHeaderDestination").dump(null, "testBaseHeaderIndent");
+            new BASE1Header("123456", "654321").dump(null, "testBaseHeaderIndent");
             fail("Expected NullPointerException to be thrown");
         } catch (NullPointerException ex) {
             if (isJavaVersionAtMost(JAVA_14)) {

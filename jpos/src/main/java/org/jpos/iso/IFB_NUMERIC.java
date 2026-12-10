@@ -70,7 +70,12 @@ public class IFB_NUMERIC extends ISOStringFieldPackager {
 
         @Override
         public String uninterpret(byte[] rawData, int offset, int length) throws ISOException {
-            String s = bcd.uninterpret(rawData, offset, length);
+            String s;
+            try {
+                s = bcd.uninterpret(rawData, offset, length);
+            } catch (IllegalArgumentException e) {
+                throw new ISOException("Invalid BCD digit", e);
+            }
             for (int i = 0; i < s.length(); i++) {
                 char c = s.charAt(i);
                 if (c < '0' || c > '9')

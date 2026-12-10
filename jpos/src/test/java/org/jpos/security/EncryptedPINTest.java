@@ -42,7 +42,7 @@ public class EncryptedPINTest {
 
     @Test
     public void testConstructor1() throws Throwable {
-        EncryptedPIN encryptedPIN = new EncryptedPIN("testEncryptedPINPinBlockHexString1", (byte) 0, "13CharactersX");
+        EncryptedPIN encryptedPIN = new EncryptedPIN("FEFFFFFFFFFEFFFFFFFBFFFFFEFFFFFFF1", (byte) 0, "13CharactersX");
         assertEquals("13Characters", encryptedPIN.accountNumber, "encryptedPIN.accountNumber");
         assertEquals((byte) 0, encryptedPIN.pinBlockFormat, "encryptedPIN.pinBlockFormat");
         assertEquals(17, encryptedPIN.pinBlock.length, "encryptedPIN.pinBlock.length");
@@ -50,7 +50,7 @@ public class EncryptedPINTest {
 
     @Test
     public void testConstructor2() throws Throwable {
-        EncryptedPIN encryptedPIN = new EncryptedPIN("testEncryptedPINPinBlockHexString1", (byte) 0, "12Characters", false);
+        EncryptedPIN encryptedPIN = new EncryptedPIN("FEFFFFFFFFFEFFFFFFFBFFFFFEFFFFFFF1", (byte) 0, "12Characters", false);
         assertEquals("12Characters", encryptedPIN.accountNumber, "encryptedPIN.accountNumber");
         assertEquals((byte) 0, encryptedPIN.pinBlockFormat, "encryptedPIN.pinBlockFormat");
         assertEquals(17, encryptedPIN.pinBlock.length, "encryptedPIN.pinBlock.length");
@@ -58,7 +58,7 @@ public class EncryptedPINTest {
 
     @Test
     public void testConstructor3() throws Throwable {
-        EncryptedPIN encryptedPIN = new EncryptedPIN("testEncryptedPINPinBlockHexString1", (byte) 0, "11Character");
+        EncryptedPIN encryptedPIN = new EncryptedPIN("FEFFFFFFFFFEFFFFFFFBFFFFFEFFFFFFF1", (byte) 0, "11Character");
         assertEquals("0011Characte", encryptedPIN.accountNumber, "encryptedPIN.accountNumber");
         assertEquals((byte) 0, encryptedPIN.pinBlockFormat, "encryptedPIN.pinBlockFormat");
         assertEquals(17, encryptedPIN.pinBlock.length, "encryptedPIN.pinBlock.length");
@@ -94,7 +94,7 @@ public class EncryptedPINTest {
     @Test
     public void testConstructorThrowsNullPointerException() throws Throwable {
         try {
-            new EncryptedPIN("testEncryptedPINPinBlockHexString1", (byte) 0, null);
+            new EncryptedPIN("FEFFFFFFFFFEFFFFFFFBFFFFFEFFFFFFF1", (byte) 0, null);
             fail("Expected NullPointerException to be thrown");
         } catch (NullPointerException ex) {
             if (isJavaVersionAtMost(JAVA_14)) {
@@ -122,7 +122,7 @@ public class EncryptedPINTest {
 
     @Test
     public void testConstructorUnevenNumberChars() throws Throwable {
-        new EncryptedPIN("testEncryptedPINPinBlockHexString", (byte) 0, "testEncryptedPINAccountNumber");
+        new EncryptedPIN("123456789ABCDEF", (byte) 0, "testEncryptedPINAccountNumber");
     }
 
     @Test
@@ -259,7 +259,7 @@ public class EncryptedPINTest {
 
     @Test
     public void testSetAccountNumber1() throws Throwable {
-        EncryptedPIN encryptedPIN = new EncryptedPIN("testEncryptedPINPinBlockHexString1", (byte) 0, "testEncryptedPINAccountNumber");
+        EncryptedPIN encryptedPIN = new EncryptedPIN("FEFFFFFFFFFEFFFFFFFBFFFFFEFFFFFFF1", (byte) 0, "testEncryptedPINAccountNumber");
         encryptedPIN.setAccountNumber("12Characters");
         assertEquals("12Characters", encryptedPIN.accountNumber, "encryptedPIN.accountNumber");
     }
@@ -273,7 +273,7 @@ public class EncryptedPINTest {
 
     @Test
     public void testSetAccountNumberThrowsNullPointerException() throws Throwable {
-        EncryptedPIN encryptedPIN = new EncryptedPIN("testEncryptedPINPinBlockHexString1", (byte) 0, "testEncryptedPINAccountNumber");
+        EncryptedPIN encryptedPIN = new EncryptedPIN("FEFFFFFFFFFEFFFFFFFBFFFFFEFFFFFFF1", (byte) 0, "testEncryptedPINAccountNumber");
         try {
             encryptedPIN.setAccountNumber(null);
             fail("Expected NullPointerException to be thrown");
@@ -298,7 +298,7 @@ public class EncryptedPINTest {
 
     @Test
     public void testSetPINBlockFormat() throws Throwable {
-        EncryptedPIN encryptedPIN = new EncryptedPIN("testEncryptedPINPinBlockHexString1", (byte) 0, "testEncryptedPINAccountNumber");
+        EncryptedPIN encryptedPIN = new EncryptedPIN("FEFFFFFFFFFEFFFFFFFBFFFFFEFFFFFFF1", (byte) 0, "testEncryptedPINAccountNumber");
         encryptedPIN.setPINBlockFormat((byte) 100);
         assertEquals((byte) 100, encryptedPIN.pinBlockFormat, "encryptedPIN.pinBlockFormat");
     }
