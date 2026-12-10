@@ -23,10 +23,13 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import javax.net.ssl.SSLHandshakeException;
 import javax.net.ssl.SSLServerSocket;
 import javax.net.ssl.SSLSocket;
+import java.io.IOException;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
@@ -45,23 +48,34 @@ public class GenericSSLSocketFactoryTest {
     @TempDir
     static Path dir;
     private static Path keyStore;
+    private static Path sanKeyStore;
 
     @BeforeAll
-    static void createKeyStore() throws Exception {
-        keyStore = dir.resolve("test.p12");
+    static void createKeyStores() throws Exception {
+        keyStore = createKeyStore("test.p12", "CN=localhost", "dns:localhost");
+        // Shaped like a clustered endpoint: one certificate, several DNS identities,
+        // and a subject CN that is deliberately absent from the SAN list.
+        sanKeyStore = createKeyStore("san.p12", "CN=cn-only.example.com",
+                "dns:node11.example.com,dns:node11b.example.com,dns:node11b-vip1.example.com,"
+                + "dns:node11c.example.com,dns:node11c-vip1.example.com");
+    }
+
+    private static Path createKeyStore(String file, String dname, String san) throws Exception {
+        Path ks = dir.resolve(file);
         String keytool = System.getProperty("os.name").startsWith("Windows") ? "keytool.exe" : "keytool";
         Process p = new ProcessBuilder(
                 Path.of(System.getProperty("java.home"), "bin", keytool).toString(),
                 "-genkeypair", "-alias", "test", "-keyalg", "RSA", "-keysize", "2048",
-                "-validity", "1", "-dname", "CN=localhost", "-ext", "SAN=dns:localhost",
-                "-keystore", keyStore.toString(), "-storetype", "PKCS12",
+                "-validity", "1", "-dname", dname, "-ext", "SAN=" + san,
+                "-keystore", ks.toString(), "-storetype", "PKCS12",
                 "-storepass", PASS, "-keypass", PASS)
-                .redirectErrorStream(true).redirectOutput(dir.resolve("keytool.log").toFile()).start();
+                .redirectErrorStream(true).redirectOutput(dir.resolve(file + ".keytool.log").toFile()).start();
         if (!p.waitFor(30, TimeUnit.SECONDS)) {
             p.destroyForcibly();
             fail("keytool timed out");
         }
         assertEquals(0, p.exitValue(), "keytool failed");
+        return ks;
     }
 
     private static SimpleConfiguration configuration() {
@@ -163,6 +177,55 @@ public class GenericSSLSocketFactoryTest {
                 assertEquals(SUITE, client.getSession().getCipherSuite());
                 client.getOutputStream().write(42);
                 assertEquals(43, client.getInputStream().read());
+            }
+            server.get(10, TimeUnit.SECONDS);
+        } finally {
+            executor.shutdownNow();
+            assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS));
+        }
+    }
+
+    /**
+     * The peer is always reached at "localhost"; only {@code servername} decides the identity check.
+     * Any SAN dNSName entry is acceptable, a name absent from the SAN list is not, and the subject CN
+     * is not consulted once the certificate carries DNS SANs (RFC 6125).
+     */
+    @ParameterizedTest
+    @CsvSource({
+            "node11.example.com,       true",
+            "node11c-vip1.example.com, true",
+            "node12.example.com,       false",
+            "cn-only.example.com,      false"
+    })
+    void serverNameIsCheckedAgainstSubjectAlternativeNames(String serverName, boolean trusted) throws Exception {
+        SimpleConfiguration serverCfg = configuration();
+        serverCfg.put("keystore", sanKeyStore.toString());
+        SimpleConfiguration clientCfg = configuration();
+        clientCfg.put("keystore", sanKeyStore.toString());
+        clientCfg.put("serverauth", "true");
+        clientCfg.put("servername", serverName);
+        GenericSSLSocketFactory clientFactory = factory(clientCfg);
+        var executor = Executors.newSingleThreadExecutor();
+        try (SSLServerSocket listener = (SSLServerSocket) factory(serverCfg).createServerSocket(0)) {
+            listener.setSoTimeout(5000);
+            var server = executor.submit(() -> {
+                try (SSLSocket peer = (SSLSocket) listener.accept()) {
+                    peer.setSoTimeout(5000);
+                    peer.startHandshake();
+                    peer.getOutputStream().write(43);
+                } catch (IOException e) {
+                    if (trusted) throw e;   // a rejected client is expected to break the server side
+                }
+                return null;
+            });
+            try (SSLSocket client = (SSLSocket) clientFactory.createSocket("localhost", listener.getLocalPort())) {
+                client.setSoTimeout(5000);
+                if (trusted) {
+                    client.startHandshake();
+                    assertEquals(43, client.getInputStream().read());
+                } else {
+                    assertThrows(SSLHandshakeException.class, client::startHandshake);
+                }
             }
             server.get(10, TimeUnit.SECONDS);
         } finally {
