@@ -35,6 +35,17 @@ class ISOUtilTckRegressionTest {
         assertEquals("123456*8901D*****", ISOUtil.protect("12345678901D12D34", '*'));
         for (int n=1; n<=10; n++) assertEquals("_".repeat(n), ISOUtil.protect("1".repeat(n)));
     }
+    @Test void maskingPreservesOnlyTrackOneDelimiters() {
+        String track = "1234567890123456^NAME^1234";
+        assertEquals("123456______3456^____^____", ISOUtil.protect(track));
+        assertEquals("123456******3456^****^****", ISOUtil.protect(track, '*'));
+        assertEquals("123456______3456=_________", ISOUtil.protect("1234567890123456=NAME^1234"));
+    }
+    @Test void latinOneBytesCanBeConvertedInPlace() {
+        byte[] bytes = {(byte) 0xC1, 0x41};
+        ISOUtil.asciiToEbcdic(bytes, bytes, 0);
+        assertArrayEquals(new byte[]{0x65, (byte) 0xC1}, bytes);
+    }
     @Test void writesAndAtomicValidation() throws Exception {
         for (boolean left : new boolean[] {false,true}) {
             byte[] d = {9, (byte)0xa0, 11, 9};
@@ -59,6 +70,16 @@ class ISOUtilTckRegressionTest {
         assertThrows(IllegalArgumentException.class, () -> ISOUtil.byte2int(new byte[0]));
         assertThrows(IllegalArgumentException.class, () -> ISOUtil.byte2int(new byte[5]));
     }
+    @Test void bitmapRejectsFirstFieldBeyondCapacity() throws ISOException {
+        IFB_BITMAP packager = new IFB_BITMAP(16, "bitmap");
+        BitSet fields = new BitSet();
+        fields.set(65);
+        fields.set(128);
+        ISOBitMap bitmap = new ISOBitMap(-1, fields);
+        assertArrayEquals(ISOUtil.hex2byte("80000000000000008000000000000001"), packager.pack(bitmap));
+        fields.set(129);
+        assertThrows(ISOException.class, () -> packager.pack(bitmap));
+    }
     @Test void bitmapExtensions() throws Exception {
         BitSet b=new BitSet(); b.set(1); b.set(66);
         byte[] secondary=ISOUtil.bitSet2byte(b);
@@ -77,7 +98,10 @@ class ISOUtilTckRegressionTest {
             BitSet ext=new BitSet(); ext.set(1);
             assertEquals(Math.min(max,16),p.pack(new ISOBitMap(-1,ext)).length);
             ext.set(65);
-            assertEquals(Math.min(max,24),p.pack(new ISOBitMap(-1,ext)).length);
+            if (max == 8)
+                assertThrows(ISOException.class, () -> p.pack(new ISOBitMap(-1, ext)));
+            else
+                assertEquals(Math.min(max,24),p.pack(new ISOBitMap(-1,ext)).length);
         }
     }
 }

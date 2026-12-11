@@ -50,12 +50,16 @@ public class IFB_BITMAP extends ISOBitMapPackager {
      * eight bytes; explicit extension bits require the allowed secondary/tertiary.
      * @param c - a component
      * @return packed component
-     * @exception ISOException on ISO processing error
+     * @throws ISOException if the configured length is invalid or a set field exceeds it
      */
     public byte[] pack (ISOComponent c) throws ISOException {
         checkBitmapLength();
         BitSet b = (BitSet) c.getValue();
         int max = getLength();
+        long capacity = 8L * max;
+        if (b.length() - 1 > capacity)
+            throw new ISOException("Bitmap can only hold fields numbered up to " + capacity
+                + " in the " + max + " bytes available.");
         int len = max < 8 ? max : Math.max(8, b.length()+62 >>6 <<3);
         if (max > 8 && b.get(1)) len = Math.max(len, Math.min(max, 16));
         if (max > 16 && b.get(65)) len = Math.max(len, Math.min(max, 24));

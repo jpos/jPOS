@@ -207,10 +207,11 @@ public class ISOUtil {
 
     /**
      * Covered by the jPOS ISOUtil TCK (ISOUTIL-003, ISOUTIL-007).
-     * Converts an ASCII byte array to EBCDIC and copies the result into the destination array.
-     *
-     * String input is encoded with IBM1047 and the charset replacement policy for unmappable characters. Byte input is first decoded as ISO-8859-1. Empty input yields an empty array or writes no bytes. Source buffers are unchanged. Destination offsets and capacity are in bytes; copying is bounds-checked before mutation.
-     * @param s      ASCII-encoded source byte array
+     * Converts Latin-1 bytes to IBM1047 and writes the result at the destination
+     * byte offset. The source is read before writing, so both arguments may refer
+     * to the same array. Only the destination slice is modified. Empty input
+     * writes nothing; invalid bounds are rejected before any write.
+     * @param s Latin-1 source bytes
      * @param e      destination byte array
      * @param offset start offset in the destination array
      * @throws NullPointerException if a required source or destination is null
@@ -752,7 +753,7 @@ public class ISOUtil {
 
     /**
      * Covered by the jPOS ISOUtil TCK (ISOUTIL-013, ISOUTIL-014, ISOUTIL-015, ISOUTIL-016).
-     * PANs longer than ten characters retain the first six and last four PAN characters. Short values are fully masked. The first Track 2 separator (equals or uppercase D) is preserved; the entire suffix is masked.
+     * PANs longer than ten characters retain the first six and last four PAN characters. Short values are fully masked. The first Track 2 separator (equals or uppercase D) is preserved; the entire suffix is masked. Track 1 retains the carets delimiting the name.
 
      * Protects PAN, Track2, CVC (suitable for logs).
      *
@@ -782,13 +783,16 @@ public class ISOUtil {
         int first = end > 10 ? 6 : 0;
         int last = end > 10 ? end - 4 : end;
         for (int i = first; i < last; i++) ps.setCharAt(i, mask);
-        for (int i = end + 1; i < s.length(); i++) ps.setCharAt(i, mask);
+        int secondCaret = end < s.length() && s.charAt(end) == '^' ? s.indexOf('^', end + 1) : -1;
+        for (int i = end + 1; i < s.length(); i++) {
+            if (i != secondCaret) ps.setCharAt(i, mask);
+        }
         return ps.toString();
     }
 
     /**
      * Covered by the jPOS ISOUtil TCK (ISOUTIL-013, ISOUTIL-014, ISOUTIL-015, ISOUTIL-016).
-     * PANs longer than ten characters retain the first six and last four PAN characters. Short values are fully masked. The first Track 2 separator (equals or uppercase D) is preserved; the entire suffix is masked.
+     * PANs longer than ten characters retain the first six and last four PAN characters. Short values are fully masked. The first Track 2 separator (equals or uppercase D) is preserved; the entire suffix is masked. Track 1 retains the carets delimiting the name.
 
      * Protects PAN, Track2, CVC using the default underscore mask character.
      *

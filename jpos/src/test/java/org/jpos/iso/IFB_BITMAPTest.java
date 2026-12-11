@@ -23,7 +23,6 @@ import static org.junit.jupiter.api.Assertions.fail;
 import java.util.BitSet;
 
 import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -67,7 +66,6 @@ public class IFB_BITMAPTest
         assertEquals(ISOUtil.hexString(inBytes,0,1),ISOUtil.hexString(outBytes), "1 byte bitmap pack should reflect unpack");
     }
     
-    @Disabled("test currently failing - debug action required TODO: CCB")
     @Test public void test08ByteBitmap() throws Exception
     {
 
@@ -101,7 +99,6 @@ public class IFB_BITMAPTest
         
     }
     
-    @Disabled("test currently failing - debug action required TODO: CCB")
     @Test public void test16ByteBitmap() throws Exception
     {
         ISOComponent c = new ISOBitMap(1);
@@ -156,7 +153,6 @@ public class IFB_BITMAPTest
         
     }
 
-    @Disabled("test currently failing - debug action required TODO: CCB")
     @Test public void test24ByteBitmap() throws Exception
     {
         ISOComponent c = new ISOBitMap(1);
