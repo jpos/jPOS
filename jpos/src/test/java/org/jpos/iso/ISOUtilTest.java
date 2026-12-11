@@ -893,8 +893,8 @@ public class ISOUtilTest {
     }
 
     @Test
-    public void testConcatThrowsNegativeArraySizeException() throws Throwable {
-        assertThrows(NegativeArraySizeException.class, () -> {
+    public void testConcatRejectsInvalidSlices() throws Throwable {
+        assertThrows(IndexOutOfBoundsException.class, () -> {
             byte[] array1 = new byte[0];
             byte[] array2 = new byte[1];
             ISOUtil.concat(array1, 100, 0, array2, 1000, -1);

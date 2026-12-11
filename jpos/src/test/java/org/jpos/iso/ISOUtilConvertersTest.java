@@ -45,16 +45,16 @@ class ISOUtilConvertersTest {
     }
 
     @Test
-    void bcdRejectsBeforeWritingAndPreservesLegacyOrAndFill() {
+    void bcdRejectsBeforeWritingAndOverwritesField() {
         byte[] target = {(byte) 0x80};
         assertThrows(IndexOutOfBoundsException.class, () -> ISOUtil.str2bcd("1234", false, target, 0));
         assertArrayEquals(new byte[] {(byte) 0x80}, target);
         byte[] enough = {(byte) 0x80, 0};
         assertThrows(IllegalArgumentException.class, () -> ISOUtil.str2bcd("123F", false, enough, 0));
         assertArrayEquals(new byte[] {(byte) 0x80, 0}, enough);
-        assertArrayEquals(new byte[] {(byte) 0x92}, ISOUtil.str2bcd("12", false, target, 0));
+        assertArrayEquals(new byte[] {0x12}, ISOUtil.str2bcd("12", false, target, 0));
         assertArrayEquals(new byte[] {0x1d, 0x20}, ISOUtil.str2bcd("1=2", false));
-        assertArrayEquals(new byte[] {(byte) 0xf2}, ISOUtil.str2bcd("12", true, (byte) 0xf));
+        assertArrayEquals(new byte[] {0x12}, ISOUtil.str2bcd("12", true, (byte) 0xf));
         assertThrows(IllegalArgumentException.class, () -> ISOUtil.str2bcd("12F", false, (byte) 0xf));
     }
 

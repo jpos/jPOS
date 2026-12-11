@@ -22,6 +22,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.Mockito.mock;
 
@@ -302,18 +304,9 @@ public class JCEHandlerTest {
     }
 
     @Test
-    public void testFormDESKeyThrowsArrayIndexOutOfBoundsException() throws Throwable {
-        byte[] clearKeyBytes = new byte[1];
-        try {
-            jCEHandler.formDESKey((short) 128, clearKeyBytes);
-            fail("Expected ArrayIndexOutOfBoundsException to be thrown");
-        } catch (ArrayIndexOutOfBoundsException ex) {
-            if (isJavaVersionAtMost(JAVA_10)) {
-                assertNull(ex.getMessage(), "ex.getMessage()");
-            } else {
-                assertEquals("arraycopy: last source index 16 out of bounds for byte[1]", ex.getMessage(), "ex.getMessage()");
-            }
-        }
+    public void testFormDESKeyRejectsShortSource() throws Throwable {
+        assertThrows(IndexOutOfBoundsException.class,
+            () -> jCEHandler.formDESKey((short) 128, new byte[1]));
     }
 
     @Test
