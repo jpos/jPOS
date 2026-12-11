@@ -101,6 +101,23 @@ public class ISOUtil {
     /** ASCII End of Text (ETX) control character. */
     public static final byte ETX = 0x03;
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+    
     /**
      * Converts an EBCDIC byte array to an ASCII string.
      *
@@ -110,6 +127,7 @@ public class ISOUtil {
     public static String ebcdicToAscii(byte[] e) {
         return EBCDIC.decode(ByteBuffer.wrap(e)).toString();
     }
+
     /**
      * Converts a portion of an EBCDIC byte array to an ASCII string.
      *
@@ -211,39 +229,6 @@ public class ISOUtil {
         d.append(s);
         return d.toString();
     }
-    
-    /**
-     * pad to the right
-     * 
-     * @param s -
-     *            original string
-     * @param len -
-     *            desired len
-     * @param c -
-     *            padding char
-     * @return padded string
-     * @throws ISOException if String's length greater than pad length
-     */
-    public static String padright(String s, int len, char c) throws ISOException {
-        s = s.trim();
-        if (s.length() > len)
-            throw new ISOException("invalid len " + s.length() + "/" + len);
-        StringBuilder d = new StringBuilder(len);
-        int fill = len - s.length();
-        d.append(s);
-        while (fill-- > 0)
-            d.append(c);
-        return d.toString();
-    }
-
-   /**
-    * trim String (if not null)
-    * @param s String to trim
-    * @return String (may be null)
-    */
-    public static String trim (String s) {
-        return s != null ? s.trim() : null;
-    }
 
     /**
      * left pad with '0'
@@ -282,6 +267,7 @@ public class ISOUtil {
             d.append(' ');
         return d.toString();
     }
+
     /**
      * Pads a string to the right with zeros.
      *
@@ -294,35 +280,6 @@ public class ISOUtil {
         while (d.length() < len)
             d.append('0');
         return d.toString();
-    }
-
-    /**
-     * Pads {@code data} as per ISO/IEC 9797-1, method 2.
-     * @param data Data to be padded.
-     * @return Returns {@code data} padded as per ISO/IEC 9797-1, method 2.
-     */
-    public static byte[] padISO9797Method2(byte[] data) {
-        byte[] t = new byte[data.length - data.length % 8 + 8];
-        System.arraycopy(data, 0, t, 0, data.length);
-        for (int i = data.length; i < t.length; i++)
-            t[i] = (byte) (i == data.length ? 0x80 : 0x00);
-        data = t;
-        return data;
-    }
-
-    private static void validateBcd(String s) {
-        for (int i = 0; i < s.length(); i++) {
-            char c = s.charAt(i);
-            if ((c < '0' || c > '9') && c != '=')
-                throw new IllegalArgumentException("Invalid BCD character");
-        }
-    }
-
-    private static int hexDigit(char c) {
-        if (c >= '0' && c <= '9') return c - '0';
-        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-        throw new IllegalArgumentException("Invalid hexadecimal character");
     }
 
     /**
@@ -376,6 +333,7 @@ public class ISOUtil {
         byte[] d = new byte[(len + 1) >>> 1];
         return str2bcd(s, padLeft, d, 0);
     }
+
     /**
      * Converts ASCII digits and the track separator {@code =} to BCD.
      * Invalid characters are rejected rather than truncated to a nibble.
@@ -400,6 +358,7 @@ public class ISOUtil {
         }
         return d;
     }
+
     /**
      * Converts BCD digits to a String, mapping nibble D to {@code =}.
      * Only data nibbles are validated; an odd-length padding nibble is ignored.
@@ -434,6 +393,7 @@ public class ISOUtil {
         }
         return d.toString();
     }
+
     /**
      * converts a a byte array to a String with padding support
      * @param b - HEX representation
@@ -473,6 +433,406 @@ public class ISOUtil {
         }
         return d.toString();
     }
+
+    /**
+     * converts a byte array to hex string 
+     * (suitable for dumps and ASCII packaging of Binary fields
+     * @param b - byte array
+     * @param offset  - starting position
+     * @param len the length
+     * @return String representation
+     */
+    public static String hexString(byte[] b, int offset, int len) {
+        Objects.checkFromIndexSize(offset, len, b.length);
+        StringBuilder d = new StringBuilder(len * 2);
+        len += offset;
+        for (int i=offset; i<len; i++) {
+            d.append(hexStrings[(int)b[i] & 0xFF]);
+        }
+        return d.toString();
+    }
+
+    /**
+     * converts a BitSet into a binary field
+     * used in pack routines
+     *
+     * This method will set bits 0 (and 65) if there's a secondary (and tertiary) bitmap
+     * (i.e., if the bitmap length is > 64 (and > 128))
+     *
+     * @param b - the BitSet
+     * @return binary representation
+     */
+    public static byte[] bitSet2byte (BitSet b)
+    {
+        int len = b.length()+62 >>6 <<6;        // +62 because we don't use bit 0 in the BitSet
+        byte[] d = new byte[len >> 3];
+        for (int i=0; i<len; i++) 
+            if (b.get(i+1))                     // +1 because we don't use bit 0 of the BitSet
+                d[i >> 3] |= 0x80 >> i % 8;
+        if (len>64)
+            d[0] |= 0x80;
+        if (len>128)
+            d[8] |= 0x80;
+        return d;
+    }
+
+    /**
+     * Converts a binary representation of a Bitmap field
+     * into a Java BitSet
+     * @param b - binary representation
+     * @param offset - staring offset
+     * @param maxBits - max number of bits (supports 64,128 or 192)
+     * @return java BitSet object
+     */
+    public static BitSet byte2BitSet (byte[] b, int offset, int maxBits) {
+        boolean  b1= (b[offset] & 0x80) == 0x80;
+        boolean b65= (b.length > offset+8) && ((b[offset+8] & 0x80) == 0x80);
+
+        int len=  (maxBits > 128 && b1 && b65) ?     192 :
+                  (maxBits >  64 && b1)        ?     128 :
+                  (maxBits <  64)              ? maxBits : 64;
+
+        BitSet bmap = new BitSet (len);
+        for (int i=0; i<len; i++)
+            if ((b[offset + (i >> 3)] & 0x80 >> i % 8) > 0)
+                bmap.set(i+1);
+        return bmap;
+    }
+
+    /**
+     * Converts an ASCII representation of a Bitmap field
+     * into a Java BitSet
+     * @param b - hex representation
+     * @param offset - starting offset
+     * @param maxBits - max number of bits (supports 8, 16, 24, 32, 48, 52, 64,.. 128 or 192)
+     * @return java BitSet object
+     */
+    public static BitSet hex2BitSet (byte[] b, int offset, int maxBits) {
+        int len = maxBits > 64 ?
+                    (Character.digit((char)b[offset],16) & 0x08) == 8 ? 128 : 64 :
+                  maxBits;
+        if (len > 64 && maxBits > 128 &&
+            b.length > offset+16 &&
+            (Character.digit((char)b[offset+16],16) & 0x08) == 8)
+        {
+            len = 192;
+        }
+        BitSet bmap = new BitSet (len);
+        for (int i=0; i<len; i++) {
+            int digit = Character.digit((char)b[offset + (i >> 2)], 16);
+            if ((digit & 0x08 >> i%4) > 0) {
+                bmap.set(i+1);
+                if (i==65 && maxBits > 128)     // BBB this is redundant (check already done outside
+                    len = 192;                  // BBB of the loop), but I'll leave it for now..
+            }
+        }
+        return bmap;
+    }
+
+    /**
+     * Converts a hex-encoded byte array to a binary byte array.
+     * @param   b       source byte array containing hex digits
+     * @param   offset  starting offset
+     * @param   len     number of bytes in destination (processes len*2)
+     * @return  byte[len]
+     */
+    public static byte[] hex2byte (byte[] b, int offset, int len) {
+        Objects.requireNonNull(b);
+        if (len < 0 || len > Integer.MAX_VALUE / 2)
+            throw new IndexOutOfBoundsException("Invalid length");
+        Objects.checkFromIndexSize(offset, len * 2, b.length);
+        byte[] d = new byte[len];
+        for (int i = 0; i < len; i++)
+            d[i] = (byte) ((hexDigit((char) (b[offset + i * 2] & 0xff)) << 4)
+                | hexDigit((char) (b[offset + i * 2 + 1] & 0xff)));
+        return d;
+    }
+
+    /**
+     * Converts a hex string into a byte array
+     * @param s source string (with Hex representation)
+     * @return byte array
+     */
+    public static byte[] hex2byte (String s) {
+        return hex2byte (s, CHARSET);
+    }
+
+    /**
+     * Converts a hex string into a byte array
+     * @param s source string (with Hex representation)
+     * Odd-length strings have an implicit leading zero nibble.
+     * @param charset retained for compatibility; ignored (the String characters are parsed directly)
+     * @return byte array
+     * @throws NullPointerException if the string is null
+     * @throws IllegalArgumentException if a character is not ASCII hexadecimal
+     */
+    public static byte[] hex2byte (String s, Charset charset) {
+        int len = s.length();
+        byte[] result = new byte[(len + 1) >>> 1];
+        int start = len % 2;
+        for (int i = 0; i < len; i++)
+            result[(i + start) / 2] |= (byte) (hexDigit(s.charAt(i)) << (((i + start) & 1) == 0 ? 4 : 0));
+        return result;
+    }
+
+    /**
+     * Converts a byte array into a hex string
+     * @param bs source byte array
+     * @return hexadecimal representation of bytes
+     */
+    public static String byte2hex(byte[] bs) {
+        return byte2hex(bs, 0, bs.length);
+    }
+
+    /**
+     * Converts an integer into a minimal big-endian byte array.
+     *
+     * @param value the integer to convert
+     * @return bytes representation of integer
+     */
+    public static byte[] int2byte(int value) {
+        if (value < 0) {
+            return new byte[]{(byte) (value >>> 24 & 0xFF), (byte) (value >>> 16 & 0xFF),
+                    (byte) (value >>> 8 & 0xFF), (byte) (value & 0xFF)};
+        } else if (value <= 0xFF) {
+            return new byte[]{(byte) (value & 0xFF)};
+        } else if (value <= 0xFFFF) {
+            return new byte[]{(byte) (value >>> 8 & 0xFF), (byte) (value & 0xFF)};
+        } else if (value <= 0xFFFFFF) {
+            return new byte[]{(byte) (value >>> 16 & 0xFF), (byte) (value >>> 8 & 0xFF),
+                    (byte) (value & 0xFF)};
+        } else {
+            return new byte[]{(byte) (value >>> 24 & 0xFF), (byte) (value >>> 16 & 0xFF),
+                    (byte) (value >>> 8 & 0xFF), (byte) (value & 0xFF)};
+        }
+    }
+
+    /**
+     * Converts a big-endian byte array to an integer.
+     *
+     * @param bytes the byte array to convert
+     * @return integer representation of bytes
+     */
+    public static int byte2int(byte[] bytes) {
+        if (bytes == null || bytes.length == 0) {
+            return 0;
+        }
+        ByteBuffer byteBuffer = ByteBuffer.allocate(4);
+        for (int i = 0; i < 4 - bytes.length; i++) {
+            byteBuffer.put((byte) 0);
+        }
+        for (int i = 0; i < bytes.length; i++) {
+            byteBuffer.put(bytes[i]);
+        }
+        byteBuffer.position(0);
+        return byteBuffer.getInt();
+    }
+
+    /**
+     * Converts a byte array into a string of lower case hex chars.
+     *
+     * @param bs     A byte array
+     * @param off    The index of the first byte to read
+     * @param length The number of bytes to read.
+     * @return the string of hex chars.
+     */
+    public static String byte2hex(byte[] bs, int off, int length) {
+        if (bs.length <= off || bs.length < off + length)
+            throw new IllegalArgumentException();
+        StringBuilder sb = new StringBuilder(length * 2);
+        byte2hexAppend(bs, off, length, sb);
+        return sb.toString();
+    }
+
+    /**
+     * Protects PAN, Track2, CVC (suitable for logs).
+     *
+     * <pre>
+     * "40000101010001" is converted to "400001____0001"
+     * "40000101010001=020128375" is converted to "400001____0001=0201_____"
+     * "40000101010001D020128375" is converted to "400001____0001D0201_____"
+     * "123" is converted to "___"
+     * </pre>
+     * @param s string to be protected
+     * @param mask char used to protect the string
+     * @return 'protected' String
+     */
+
+    public static String protect(String s, char mask) {
+        // Validation for minimum length
+        if (s.length() <= 4) {
+            char[] maskedArray = new char[s.length()];
+            Arrays.fill(maskedArray, mask);// 6 (BIN) + 4 (last digits) = 10
+            return new String(maskedArray);
+        }
+        StringBuilder ps = new StringBuilder(s);
+
+        // Identify the positions of separators (^ and =)
+        String separator = s.contains("^") ? "^" : s.contains("=") ? "=" : null;
+        int firstSeparatorIndex = separator != null ? ps.indexOf(separator) : s.length();
+        if (firstSeparatorIndex < 6) {
+            return s; // nothing to do
+        }
+        int lastDigitIndex = firstSeparatorIndex - 4;
+
+        // Replace characters with underscore except BIN, last four digits and separators
+        for (int i = 6; i < lastDigitIndex; i++) {
+            ps.setCharAt(i, mask);
+        }
+        if (separator != null) {
+            for (int i = firstSeparatorIndex + 1; i < ps.length(); i++) {
+                char c = ps.charAt(i);
+                if ((c != '=' && c != '^')) {
+                    ps.setCharAt(i, mask);
+                }
+            }
+        }
+        return ps.toString();
+    }
+
+    /**
+     * Protects PAN, Track2, CVC using the default underscore mask character.
+     *
+     * @param s string to be protected
+     * @return 'protected' String
+     */
+    public static String protect(String s) {
+        return protect(s, '_');
+    }
+
+    /**
+     * Bitwise XOR between corresponding bytes
+     * @param op1 byteArray1
+     * @param op2 byteArray2
+     * @return an array of length = the smallest between op1 and op2
+     */
+    public static byte[] xor (byte[] op1, byte[] op2) {
+        byte[] result;
+        // Use the smallest array
+        if (op2.length > op1.length) {
+            result = new byte[op1.length];
+        }
+        else {
+            result = new byte[op2.length];
+        }
+        for (int i = 0; i < result.length; i++) {
+            result[i] = (byte)(op1[i] ^ op2[i]);
+        }
+        return  result;
+    }
+
+    /**
+     * Concatenates two byte arrays (array1 and array2)
+     * @param array1 first part
+     * @param array2 last part
+     * @return the concatenated array
+     */
+    public static byte[] concat (byte[] array1, byte[] array2) {
+        byte[] concatArray = new byte[array1.length + array2.length];
+        System.arraycopy(array1, 0, concatArray, 0, array1.length);
+        System.arraycopy(array2, 0, concatArray, array1.length, array2.length);
+        return  concatArray;
+    }
+
+    /**
+     * Concatenates two byte arrays (array1 and array2)
+     * @param array1 first part
+     * @param beginIndex1 initial index
+     * @param length1  length
+     * @param array2 last part
+     * @param beginIndex2 last part index
+     * @param length2 last part length
+     * @return the concatenated array
+     */
+    public static byte[] concat (byte[] array1, int beginIndex1, int length1, byte[] array2,
+            int beginIndex2, int length2) {
+        byte[] concatArray = new byte[length1 + length2];
+        System.arraycopy(array1, beginIndex1, concatArray, 0, length1);
+        System.arraycopy(array2, beginIndex2, concatArray, length1, length2);
+        return  concatArray;
+    }
+
+    // ───── Methods outside current ISOUtil TCK coverage ─────
+
+    /**
+     * pad to the right
+     * 
+     * @param s -
+     *            original string
+     * @param len -
+     *            desired len
+     * @param c -
+     *            padding char
+     * @return padded string
+     * @throws ISOException if String's length greater than pad length
+     */
+    public static String padright(String s, int len, char c) throws ISOException {
+        s = s.trim();
+        if (s.length() > len)
+            throw new ISOException("invalid len " + s.length() + "/" + len);
+        StringBuilder d = new StringBuilder(len);
+        int fill = len - s.length();
+        d.append(s);
+        while (fill-- > 0)
+            d.append(c);
+        return d.toString();
+    }
+
+   /**
+    * trim String (if not null)
+    * @param s String to trim
+    * @return String (may be null)
+    */
+    public static String trim (String s) {
+        return s != null ? s.trim() : null;
+    }
+
+
+
+
+
+
+
+
+    /**
+     * Pads {@code data} as per ISO/IEC 9797-1, method 2.
+     * @param data Data to be padded.
+     * @return Returns {@code data} padded as per ISO/IEC 9797-1, method 2.
+     */
+    public static byte[] padISO9797Method2(byte[] data) {
+        byte[] t = new byte[data.length - data.length % 8 + 8];
+        System.arraycopy(data, 0, t, 0, data.length);
+        for (int i = data.length; i < t.length; i++)
+            t[i] = (byte) (i == data.length ? 0x80 : 0x00);
+        data = t;
+        return data;
+    }
+
+    private static void validateBcd(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if ((c < '0' || c > '9') && c != '=')
+                throw new IllegalArgumentException("Invalid BCD character");
+        }
+    }
+
+    private static int hexDigit(char c) {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        throw new IllegalArgumentException("Invalid hexadecimal character");
+    }
+
+
+
+
+
+
+
+
+
+
+
     /**
      * converts a byte array to printable characters
      * @param b - byte array
@@ -541,23 +901,7 @@ public class ISOUtil {
         }
         return d.toString();
     }
-    /**
-     * converts a byte array to hex string 
-     * (suitable for dumps and ASCII packaging of Binary fields
-     * @param b - byte array
-     * @param offset  - starting position
-     * @param len the length
-     * @return String representation
-     */
-    public static String hexString(byte[] b, int offset, int len) {
-        Objects.checkFromIndexSize(offset, len, b.length);
-        StringBuilder d = new StringBuilder(len * 2);
-        len += offset;
-        for (int i=offset; i<len; i++) {
-            d.append(hexStrings[(int)b[i] & 0xFF]);
-        }
-        return d.toString();
-    }
+
 
     /**
      * bit representation of a BitSet
@@ -573,29 +917,7 @@ public class ISOUtil {
             d.append (b.get(i) ? '1' : '0');
         return d.toString();
     }
-    /**
-     * converts a BitSet into a binary field
-     * used in pack routines
-     *
-     * This method will set bits 0 (and 65) if there's a secondary (and tertiary) bitmap
-     * (i.e., if the bitmap length is > 64 (and > 128))
-     *
-     * @param b - the BitSet
-     * @return binary representation
-     */
-    public static byte[] bitSet2byte (BitSet b)
-    {
-        int len = b.length()+62 >>6 <<6;        // +62 because we don't use bit 0 in the BitSet
-        byte[] d = new byte[len >> 3];
-        for (int i=0; i<len; i++) 
-            if (b.get(i+1))                     // +1 because we don't use bit 0 of the BitSet
-                d[i >> 3] |= 0x80 >> i % 8;
-        if (len>64)
-            d[0] |= 0x80;
-        if (len>128)
-            d[8] |= 0x80;
-        return d;
-    }
+
     
     /**
      * converts a BitSet into a binary field
@@ -692,28 +1014,7 @@ public class ISOUtil {
                 bmap.set(i+1);
         return bmap;
     }
-    /**
-     * Converts a binary representation of a Bitmap field
-     * into a Java BitSet
-     * @param b - binary representation
-     * @param offset - staring offset
-     * @param maxBits - max number of bits (supports 64,128 or 192)
-     * @return java BitSet object
-     */
-    public static BitSet byte2BitSet (byte[] b, int offset, int maxBits) {
-        boolean  b1= (b[offset] & 0x80) == 0x80;
-        boolean b65= (b.length > offset+8) && ((b[offset+8] & 0x80) == 0x80);
 
-        int len=  (maxBits > 128 && b1 && b65) ?     192 :
-                  (maxBits >  64 && b1)        ?     128 :
-                  (maxBits <  64)              ? maxBits : 64;
-
-        BitSet bmap = new BitSet (len);
-        for (int i=0; i<len; i++)
-            if ((b[offset + (i >> 3)] & 0x80 >> i % 8) > 0)
-                bmap.set(i+1);
-        return bmap;
-    }
 
     /**
      * Converts a binary representation of a Bitmap field
@@ -758,35 +1059,7 @@ public class ISOUtil {
         return bmap;
     }
 
-    /**
-     * Converts an ASCII representation of a Bitmap field
-     * into a Java BitSet
-     * @param b - hex representation
-     * @param offset - starting offset
-     * @param maxBits - max number of bits (supports 8, 16, 24, 32, 48, 52, 64,.. 128 or 192)
-     * @return java BitSet object
-     */
-    public static BitSet hex2BitSet (byte[] b, int offset, int maxBits) {
-        int len = maxBits > 64 ?
-                    (Character.digit((char)b[offset],16) & 0x08) == 8 ? 128 : 64 :
-                  maxBits;
-        if (len > 64 && maxBits > 128 &&
-            b.length > offset+16 &&
-            (Character.digit((char)b[offset+16],16) & 0x08) == 8)
-        {
-            len = 192;
-        }
-        BitSet bmap = new BitSet (len);
-        for (int i=0; i<len; i++) {
-            int digit = Character.digit((char)b[offset + (i >> 2)], 16);
-            if ((digit & 0x08 >> i%4) > 0) {
-                bmap.set(i+1);
-                if (i==65 && maxBits > 128)     // BBB this is redundant (check already done outside
-                    len = 192;                  // BBB of the loop), but I'll leave it for now..
-            }
-        }
-        return bmap;
-    }
+
 
     /**
      * Converts an ASCII representation of a Bitmap field
@@ -807,118 +1080,17 @@ public class ISOUtil {
         return bmap;
     }
 
-    /**
-     * Converts a hex-encoded byte array to a binary byte array.
-     * @param   b       source byte array containing hex digits
-     * @param   offset  starting offset
-     * @param   len     number of bytes in destination (processes len*2)
-     * @return  byte[len]
-     */
-    public static byte[] hex2byte (byte[] b, int offset, int len) {
-        Objects.requireNonNull(b);
-        if (len < 0 || len > Integer.MAX_VALUE / 2)
-            throw new IndexOutOfBoundsException("Invalid length");
-        Objects.checkFromIndexSize(offset, len * 2, b.length);
-        byte[] d = new byte[len];
-        for (int i = 0; i < len; i++)
-            d[i] = (byte) ((hexDigit((char) (b[offset + i * 2] & 0xff)) << 4)
-                | hexDigit((char) (b[offset + i * 2 + 1] & 0xff)));
-        return d;
-    }
-    /**
-     * Converts a hex string into a byte array
-     * @param s source string (with Hex representation)
-     * @return byte array
-     */
-    public static byte[] hex2byte (String s) {
-        return hex2byte (s, CHARSET);
-    }
-    /**
-     * Converts a hex string into a byte array
-     * @param s source string (with Hex representation)
-     * Odd-length strings have an implicit leading zero nibble.
-     * @param charset retained for compatibility; ignored (the String characters are parsed directly)
-     * @return byte array
-     * @throws NullPointerException if the string is null
-     * @throws IllegalArgumentException if a character is not ASCII hexadecimal
-     */
-    public static byte[] hex2byte (String s, Charset charset) {
-        int len = s.length();
-        byte[] result = new byte[(len + 1) >>> 1];
-        int start = len % 2;
-        for (int i = 0; i < len; i++)
-            result[(i + start) / 2] |= (byte) (hexDigit(s.charAt(i)) << (((i + start) & 1) == 0 ? 4 : 0));
-        return result;
-    }
 
-    /**
-     * Converts a byte array into a hex string
-     * @param bs source byte array
-     * @return hexadecimal representation of bytes
-     */
-    public static String byte2hex(byte[] bs) {
-        return byte2hex(bs, 0, bs.length);
-    }
 
-    /**
-     * Converts an integer into a minimal big-endian byte array.
-     *
-     * @param value the integer to convert
-     * @return bytes representation of integer
-     */
-    public static byte[] int2byte(int value) {
-        if (value < 0) {
-            return new byte[]{(byte) (value >>> 24 & 0xFF), (byte) (value >>> 16 & 0xFF),
-                    (byte) (value >>> 8 & 0xFF), (byte) (value & 0xFF)};
-        } else if (value <= 0xFF) {
-            return new byte[]{(byte) (value & 0xFF)};
-        } else if (value <= 0xFFFF) {
-            return new byte[]{(byte) (value >>> 8 & 0xFF), (byte) (value & 0xFF)};
-        } else if (value <= 0xFFFFFF) {
-            return new byte[]{(byte) (value >>> 16 & 0xFF), (byte) (value >>> 8 & 0xFF),
-                    (byte) (value & 0xFF)};
-        } else {
-            return new byte[]{(byte) (value >>> 24 & 0xFF), (byte) (value >>> 16 & 0xFF),
-                    (byte) (value >>> 8 & 0xFF), (byte) (value & 0xFF)};
-        }
-    }
 
-    /**
-     * Converts a big-endian byte array to an integer.
-     *
-     * @param bytes the byte array to convert
-     * @return integer representation of bytes
-     */
-    public static int byte2int(byte[] bytes) {
-        if (bytes == null || bytes.length == 0) {
-            return 0;
-        }
-        ByteBuffer byteBuffer = ByteBuffer.allocate(4);
-        for (int i = 0; i < 4 - bytes.length; i++) {
-            byteBuffer.put((byte) 0);
-        }
-        for (int i = 0; i < bytes.length; i++) {
-            byteBuffer.put(bytes[i]);
-        }
-        byteBuffer.position(0);
-        return byteBuffer.getInt();
-    }
 
-    /**
-     * Converts a byte array into a string of lower case hex chars.
-     *
-     * @param bs     A byte array
-     * @param off    The index of the first byte to read
-     * @param length The number of bytes to read.
-     * @return the string of hex chars.
-     */
-    public static String byte2hex(byte[] bs, int off, int length) {
-        if (bs.length <= off || bs.length < off + length)
-            throw new IllegalArgumentException();
-        StringBuilder sb = new StringBuilder(length * 2);
-        byte2hexAppend(bs, off, length, sb);
-        return sb.toString();
-    }
+
+
+
+
+
+
+
 
     private static void byte2hexAppend(byte[] bs, int off, int length, StringBuilder sb) {
         if (bs.length <= off || bs.length < off + length)
@@ -1047,60 +1219,8 @@ public class ISOUtil {
     public static String normalize (String s) {
         return normalize(s, true);
     }
-    /**
-     * Protects PAN, Track2, CVC (suitable for logs).
-     *
-     * <pre>
-     * "40000101010001" is converted to "400001____0001"
-     * "40000101010001=020128375" is converted to "400001____0001=0201_____"
-     * "40000101010001D020128375" is converted to "400001____0001D0201_____"
-     * "123" is converted to "___"
-     * </pre>
-     * @param s string to be protected
-     * @param mask char used to protect the string
-     * @return 'protected' String
-     */
 
-    public static String protect(String s, char mask) {
-        // Validation for minimum length
-        if (s.length() <= 4) {
-            char[] maskedArray = new char[s.length()];
-            Arrays.fill(maskedArray, mask);// 6 (BIN) + 4 (last digits) = 10
-            return new String(maskedArray);
-        }
-        StringBuilder ps = new StringBuilder(s);
 
-        // Identify the positions of separators (^ and =)
-        String separator = s.contains("^") ? "^" : s.contains("=") ? "=" : null;
-        int firstSeparatorIndex = separator != null ? ps.indexOf(separator) : s.length();
-        if (firstSeparatorIndex < 6) {
-            return s; // nothing to do
-        }
-        int lastDigitIndex = firstSeparatorIndex - 4;
-
-        // Replace characters with underscore except BIN, last four digits and separators
-        for (int i = 6; i < lastDigitIndex; i++) {
-            ps.setCharAt(i, mask);
-        }
-        if (separator != null) {
-            for (int i = firstSeparatorIndex + 1; i < ps.length(); i++) {
-                char c = ps.charAt(i);
-                if ((c != '=' && c != '^')) {
-                    ps.setCharAt(i, mask);
-                }
-            }
-        }
-        return ps.toString();
-    }
-    /**
-     * Protects PAN, Track2, CVC using the default underscore mask character.
-     *
-     * @param s string to be protected
-     * @return 'protected' String
-     */
-    public static String protect(String s) {
-        return protect(s, '_');
-    }
 
     /**
      * Converts a whitespace-delimited string of numbers to an int array.
@@ -1129,26 +1249,7 @@ public class ISOUtil {
             array[i] = st.nextToken();
         return array;
     }
-    /**
-     * Bitwise XOR between corresponding bytes
-     * @param op1 byteArray1
-     * @param op2 byteArray2
-     * @return an array of length = the smallest between op1 and op2
-     */
-    public static byte[] xor (byte[] op1, byte[] op2) {
-        byte[] result;
-        // Use the smallest array
-        if (op2.length > op1.length) {
-            result = new byte[op1.length];
-        }
-        else {
-            result = new byte[op2.length];
-        }
-        for (int i = 0; i < result.length; i++) {
-            result[i] = (byte)(op1[i] ^ op2[i]);
-        }
-        return  result;
-    }
+
     /**
      * Bitwise XOR between corresponding byte arrays represented in hex
      * @param op1 hexstring 1
@@ -1172,36 +1273,9 @@ public class ISOUtil {
         return  trimmedArray;
     }
 
-    /**
-     * Concatenates two byte arrays (array1 and array2)
-     * @param array1 first part
-     * @param array2 last part
-     * @return the concatenated array
-     */
-    public static byte[] concat (byte[] array1, byte[] array2) {
-        byte[] concatArray = new byte[array1.length + array2.length];
-        System.arraycopy(array1, 0, concatArray, 0, array1.length);
-        System.arraycopy(array2, 0, concatArray, array1.length, array2.length);
-        return  concatArray;
-    }
 
-    /**
-     * Concatenates two byte arrays (array1 and array2)
-     * @param array1 first part
-     * @param beginIndex1 initial index
-     * @param length1  length
-     * @param array2 last part
-     * @param beginIndex2 last part index
-     * @param length2 last part length
-     * @return the concatenated array
-     */
-    public static byte[] concat (byte[] array1, int beginIndex1, int length1, byte[] array2,
-            int beginIndex2, int length2) {
-        byte[] concatArray = new byte[length1 + length2];
-        System.arraycopy(array1, beginIndex1, concatArray, 0, length1);
-        System.arraycopy(array2, beginIndex2, concatArray, length1, length2);
-        return  concatArray;
-    }
+
+
     /** 
      * Causes the currently executing thread to sleep (temporarily cease 
      * execution) for the specified number of milliseconds. The thread 
