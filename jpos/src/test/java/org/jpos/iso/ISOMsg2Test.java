@@ -678,7 +678,7 @@ public class ISOMsg2Test {
         byte[] result = iSOMsg.pack();
         assertEquals(1, iSOMsg.fields.size(), "iSOMsg.fields.size()");
         assertFalse(iSOMsg.dirty, "iSOMsg.dirty");
-        assertEquals(0, result.length, "result.length");
+        assertEquals(8, result.length, "required primary bitmap");
         assertSame(p, iSOMsg.packager, "iSOMsg.packager");
     }
 

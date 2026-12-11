@@ -44,18 +44,32 @@ public class IFB_BITMAP extends ISOBitMapPackager {
         super(len, description);
     }
     /**
+     * Packs a one-based presence map without modifying the component.
+     * Covered by the jPOS ISOUtil TCK (ISOUTIL-009, ISOUTIL-010, ISOUTIL-011).
+     * One- and two-byte maps remain fixed-width. A primary bitmap occupies at least
+     * eight bytes; explicit extension bits require the allowed secondary/tertiary.
      * @param c - a component
      * @return packed component
-     * @exception ISOException on ISO processing error
+     * @throws ISOException if the configured length is invalid or a set field exceeds it
      */
     public byte[] pack (ISOComponent c) throws ISOException {
+        checkBitmapLength();
         BitSet b = (BitSet) c.getValue();
-        int len =                                           // bytes needed to encode BitSet (in 8-byte chunks)
-            getLength() >= 8 ?
-                    b.length()+62 >>6 <<3 : getLength();    // +62 because we don't use bit 0 in the BitSet
-        return ISOUtil.bitSet2byte (b, len);
+        int max = getLength();
+        long capacity = 8L * max;
+        if (b.length() - 1 > capacity)
+            throw new ISOException("Bitmap can only hold fields numbered up to " + capacity
+                + " in the " + max + " bytes available.");
+        int len = max < 8 ? max : Math.max(8, b.length()+62 >>6 <<3);
+        if (max > 8 && b.get(1)) len = Math.max(len, Math.min(max, 16));
+        if (max > 16 && b.get(65)) len = Math.max(len, Math.min(max, 24));
+        return ISOUtil.bitSet2byte(b, Math.min(len, max));
     }
     /**
+     * Reads only the primary and extension bitmaps indicated on the wire and
+     * permitted by the configured maximum byte length. Bit 65 is a field when
+     * the maximum is 16 bytes. The source buffer is unchanged.
+     * Covered by the jPOS ISOUtil TCK (ISOUTIL-009, ISOUTIL-010, ISOUTIL-011).
      * @param c - the Component to unpack
      * @param b - binary image
      * @param offset - starting offset within the binary image

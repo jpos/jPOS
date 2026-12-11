@@ -46,8 +46,16 @@ public class HEXInterpreter implements Interpreter
     }
 
     /**
-	 * (non-Javadoc)
-	 *
+     * Packs ASCII hex characters into the complete destination field.
+     * Covered by the jPOS ISOUtil TCK (ISOUTIL-017).
+     * Validation precedes all writes; adjacent bytes are unchanged. An odd character
+     * count uses the configured side and zero/F nibble. Empty input writes nothing.
+     * @param data ASCII hexadecimal characters
+     * @param b destination bytes
+     * @param offset byte offset, including array end for empty input
+     * @throws NullPointerException if either buffer is null
+     * @throws IllegalArgumentException if data contains a non-ASCII hex character
+     * @throws IndexOutOfBoundsException if the destination slice is invalid
      */
     public void interpret(String data, byte[] b, int offset)
     {
@@ -63,8 +71,15 @@ public class HEXInterpreter implements Interpreter
     }
 
     /**
-	 * (non-Javadoc)
-	 *
+     * Reads hexadecimal nibbles, ignoring the configured odd-length padding nibble.
+     * Covered by the jPOS ISOUtil TCK (ISOUTIL-018).
+     * The source is unchanged; empty input returns an empty string.
+     * @param rawData source bytes
+     * @param offset starting byte offset
+     * @param length number of hexadecimal characters, not bytes
+     * @return uppercase hexadecimal characters
+     * @throws NullPointerException if rawData is null
+     * @throws IndexOutOfBoundsException if the requested data is outside the buffer
      */
     public String uninterpret(byte[] rawData, int offset, int length)
     {
