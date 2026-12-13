@@ -32,6 +32,23 @@ class ISOUtilExpandedTckTest {
         assertEquals(16,ISOUtil.bitSet2byte(new BitSet(),16).length);
         assertEquals(8,new IFB_BITMAP(16,"bitmap").pack(new ISOBitMap(-1,new BitSet())).length);
     }
+    @Test
+    void highestBitSetIndexExceedsOneByte() {
+        BitSet fields = new BitSet();
+        fields.set(Integer.MAX_VALUE);
+        assertThrows(IllegalArgumentException.class, () -> ISOUtil.bitSet2byte(fields, 1));
+    }
+
+    @Test
+    void bitmapWidthCanExceedIntegerMaxValueInBits() {
+        int width = 1 << 28;
+        byte[] bitmap = ISOUtil.bitSet2byte(new BitSet(), width);
+        assertEquals(width, bitmap.length);
+        assertEquals((byte) 0x80, bitmap[0]);
+        assertEquals((byte) 0x80, bitmap[8]);
+        assertEquals(0, bitmap[width - 1]);
+    }
+
     @Test void accumulatorsValidateBeforeMutation() {
         BitSet b=new BitSet(); b.set(2); b.set(65); BitSet before=(BitSet)b.clone();
         assertThrows(IllegalArgumentException.class,()->ISOUtil.hex2BitSet(b,"40G0".getBytes(StandardCharsets.US_ASCII),64));

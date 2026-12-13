@@ -889,37 +889,35 @@ public class ISOUtil {
     }
 
     /**
-     * Covered by the jPOS ISOUtil TCK (ISOUTIL-026).
-     * Exact width is in bytes. Rejects a field above 8L * bytes with IllegalArgumentException. Bit zero is ignored. Widths above eight synthesize bit 1; widths above sixteen synthesize bit 65. At sixteen bytes bit 65 remains data. Empty input still produces the requested width. The input is unchanged.
-     * converts a BitSet into a binary field
-     * used in pack routines
+     * Encodes one-based fields into exactly {@code bytes} bytes, most significant bit first.
+     * Bit zero of the input is ignored. Widths above eight bytes set wire bit 1,
+     * and widths above sixteen bytes also set wire bit 65. At exactly sixteen
+     * bytes, bit 65 is taken from the input. Covered by the jPOS ISOUtil TCK (ISOUTIL-026).
      *
-     * This method will set bits 0 (and 65) if there's a secondary (and tertiary) bitmap
-     * (i.e., if the bitmap length is > 64 (and > 128))
-     *
-     * @param b - the BitSet
-     * @param bytes - number of bytes to return
-     * @return binary representation
-     * @throws NullPointerException if a required input is null
-     * @throws IllegalArgumentException if width is negative or a field exceeds its capacity
-     */    
+     * @param b fields to encode, left unchanged
+     * @param bytes requested output width in bytes
+     * @return a new bitmap of the requested width, including when the field set is empty
+     * @throws NullPointerException if b is null
+     * @throws IllegalArgumentException if bytes is negative or a field exceeds its capacity
+     */
     public static byte[] bitSet2byte (BitSet b, int bytes)
     {
         Objects.requireNonNull(b);
         if (bytes < 0) throw new IllegalArgumentException("Negative bitmap width");
-        if ((long) b.length() - 1 > 8L * bytes)
+        int highestField = b.previousSetBit(Integer.MAX_VALUE);
+        if (highestField > 8L * bytes)
             throw new IllegalArgumentException("Field exceeds bitmap width");
-        int len = Math.multiplyExact(bytes, 8);
-        
-        byte[] d = new byte[bytes];
-        for (int i=0; i<len; i++) 
-            if (b.get(i+1))                     // +1 because we don't use bit 0 of the BitSet
-                d[i >> 3] |= 0x80 >> i % 8;
-        if (len>64)
-            d[0] |= 0x80;
-        if (len>128)
-            d[8] |= 0x80;
-        return d;
+
+        byte[] data = new byte[bytes];
+        for (int field = highestField; field > 0; field = b.previousSetBit(field - 1)) {
+            int bit = field - 1;
+            data[bit >>> 3] |= 0x80 >>> (bit & 7);
+        }
+        if (bytes > 8)
+            data[0] |= 0x80;
+        if (bytes > 16)
+            data[8] |= 0x80;
+        return data;
     }
 
     /**
