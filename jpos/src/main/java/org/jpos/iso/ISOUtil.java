@@ -871,6 +871,480 @@ public class ISOUtil {
         return  concatArray;
     }
 
+    /**
+     * Pads {@code data} as per ISO/IEC 9797-1, method 2.
+     * @param data Data to be padded.
+     * @return Returns {@code data} padded as per ISO/IEC 9797-1, method 2.
+     */
+    public static byte[] padISO9797Method2(byte[] data) {
+        byte[] t = new byte[data.length - data.length % 8 + 8];
+        System.arraycopy(data, 0, t, 0, data.length);
+        for (int i = data.length; i < t.length; i++)
+            t[i] = (byte) (i == data.length ? 0x80 : 0x00);
+        data = t;
+        return data;
+    }
+
+    /**
+     * converts a BitSet into a binary field
+     * used in pack routines
+     *
+     * This method will set bits 0 (and 65) if there's a secondary (and tertiary) bitmap
+     * (i.e., if the bitmap length is > 64 (and > 128))
+     *
+     * @param b - the BitSet
+     * @param bytes - number of bytes to return
+     * @return binary representation
+     */    
+    public static byte[] bitSet2byte (BitSet b, int bytes)
+    {
+        int len = bytes * 8;
+        
+        byte[] d = new byte[bytes];
+        for (int i=0; i<len; i++) 
+            if (b.get(i+1))                     // +1 because we don't use bit 0 of the BitSet
+                d[i >> 3] |= 0x80 >> i % 8;
+        if (len>64)
+            d[0] |= 0x80;
+        if (len>128)
+            d[8] |= 0x80;
+        return d;
+    }
+
+    /**
+     * Converts a binary representation of a Bitmap field
+     * into a Java BitSet
+     * @param b - binary representation
+     * @param offset - staring offset
+     * @param bitZeroMeansExtended - true for ISO-8583
+     * @return java BitSet object
+     */
+    public static BitSet byte2BitSet 
+        (byte[] b, int offset, boolean bitZeroMeansExtended)
+    {
+        int len = bitZeroMeansExtended ?
+                (b[offset] & 0x80) == 0x80 ? 128 : 64 : 64;
+        BitSet bmap = new BitSet (len);
+        for (int i=0; i<len; i++) 
+            if ((b[offset + (i >> 3)] & 0x80 >> i % 8) > 0)
+                bmap.set(i+1);
+        return bmap;
+    }
+
+    /**
+     * Converts a binary representation of a Bitmap field
+     * into a Java BitSet.
+     *
+     * The byte[] will be fully consumed, and fed into the given BitSet starting at bitOffset+1
+     *
+     * @param bmap - BitSet
+     * @param b - hex representation
+     * @param bitOffset - (i.e. 0 for primary bitmap, 64 for secondary)
+     * @return the same java BitSet object given as first argument
+     */
+    public static BitSet byte2BitSet (BitSet bmap, byte[] b, int bitOffset)
+    {
+        int len = b.length << 3;
+        for (int i=0; i<len; i++) 
+            if ((b[i >> 3] & 0x80 >> i % 8) > 0)
+                bmap.set(bitOffset + i + 1);
+        return bmap;
+    }
+
+    /**
+     * Converts an ASCII representation of a Bitmap field
+     * into a Java BitSet
+     * @param b - hex representation
+     * @param offset - starting offset
+     * @param bitZeroMeansExtended - true for ISO-8583
+     * @return java BitSet object
+     */
+    public static BitSet hex2BitSet 
+        (byte[] b, int offset, boolean bitZeroMeansExtended)
+    {
+        int len = bitZeroMeansExtended ?
+                    (Character.digit((char)b[offset],16) & 0x08) == 8 ? 128 : 64 :
+                  64;
+        BitSet bmap = new BitSet (len);
+        for (int i=0; i<len; i++) {
+            int digit = Character.digit((char)b[offset + (i >> 2)], 16);
+            if ((digit & 0x08 >> i%4) > 0)
+                bmap.set(i+1);
+        }
+        return bmap;
+    }
+
+    /**
+     * Converts an ASCII representation of a Bitmap field
+     * into a Java BitSet
+     * @param bmap - BitSet
+     * @param b - hex representation
+     * @param bitOffset - (i.e. 0 for primary bitmap, 64 for secondary)
+     * @return java BitSet object
+     */
+    public static BitSet hex2BitSet (BitSet bmap, byte[] b, int bitOffset)
+    {
+        int len = b.length << 2;
+        for (int i=0; i<len; i++) {
+            int digit = Character.digit((char)b[i >> 2], 16);
+            if ((digit & 0x08 >> i%4) > 0)
+                bmap.set (bitOffset + i + 1);
+        }
+        return bmap;
+    }
+
+    /**
+     * prepare long value used as amount for display
+     * (implicit 2 decimals)
+     * @param l value
+     * @param len display len
+     * @return formated field
+     * @exception ISOException if the formatted value exceeds the requested length
+     */
+    public static String formatAmount(long l, int len) throws ISOException {
+        String buf = Long.toString(l);
+        if (l < 100)
+            buf = zeropad(buf, 3);
+        StringBuilder s = new StringBuilder(padleft (buf, len-1, ' ') );
+        s.insert(len-3, '.');
+        return s.toString();
+    }
+
+    /**
+     * XML normalizer
+     * @param s source String
+     * @param canonical true if we want to normalize \r and \n as well
+     * @return normalized string suitable for XML Output
+     */
+    public static String normalize (String s, boolean canonical) {
+        StringBuilder str = new StringBuilder();
+
+        int len = s != null ? s.length() : 0;
+        for (int i = 0; i < len; i++) {
+            char ch = s.charAt(i);
+            switch (ch) {
+                case '<': 
+                    str.append("&lt;");
+                    break;
+                case '>': 
+                    str.append("&gt;");
+                    break;
+                case '&': 
+                    str.append("&amp;");
+                    break;
+                case '"': 
+                    str.append("&quot;");
+                    break;
+                case '\'':
+                    str.append("&apos;");
+                    break;
+                case '\r':
+                case '\n':
+                    if (!canonical) {
+                        str.append("&#");
+                        str.append(Integer.toString(ch & 0xFF));
+                        str.append(';');
+                        break;
+                    }
+                    // else, default append char
+                default: 
+                    if (ch < 0x20) {
+                        str.append(String.format("\\u%04x", (int) (ch & 0xFF)));
+                    } else {
+                        str.append(ch);
+                    }
+            }
+        }
+        return str.toString();
+    }
+
+    /**
+     * Reverses the {@code \\uXXXX} escapes produced by {@code escapeUnicode}-style
+     * helpers, returning the original characters.
+     *
+     * @param s string possibly containing {@code \\uXXXX} escapes; may be {@code null}
+     * @return decoded string, or empty string when {@code s} is {@code null}
+     */
+    public static String stripUnicode (String s) {
+        StringBuilder sb = new StringBuilder();
+        int len = s != null ? s.length() : 0;
+        boolean escape = false;
+        for (int i = 0; i < len; i++) {
+            char ch = s.charAt(i);
+            if (ch == '\\' && i < len-5 && isInternalUnicodeSequence(s.substring(i+1, i+6))) {
+                sb.append((char) (Character.digit(s.charAt(i + 4), 16) << 4 | (Character.digit(s.charAt(i + 5), 16))));
+                i += 5;
+            } else
+                sb.append(ch);
+        }
+        return sb.toString();
+    }
+
+    /**
+     * XML normalizer (default canonical)
+     * @param s source String
+     * @return normalized string suitable for XML Output
+     */
+    public static String normalize (String s) {
+        return normalize(s, true);
+    }
+
+    /**
+     * Converts a whitespace-delimited string of numbers to an int array.
+     *
+     * @param s whitespace-delimited string of integer values
+     * @return array of parsed integers
+     */
+    public static int[] toIntArray(String s) {
+        StringTokenizer st = new StringTokenizer (s);
+        int[] array = new int [st.countTokens()];
+        for (int i=0; st.hasMoreTokens(); i++) 
+            array[i] = Integer.parseInt (st.nextToken());
+        return array;
+    }
+
+    /**
+     * Converts a whitespace-delimited string of tokens to a String array.
+     *
+     * @param s whitespace-delimited string of tokens
+     * @return array of string tokens
+     */
+    public static String[] toStringArray(String s) {
+        StringTokenizer st = new StringTokenizer (s);
+        String[] array = new String [st.countTokens()];
+        for (int i=0; st.hasMoreTokens(); i++) 
+            array[i] = st.nextToken();
+        return array;
+    }
+
+    /**
+     * Trims a byte[] to a certain length
+     * @param array the byte[] to be trimmed
+     * @param length the wanted length
+     * @return the trimmed byte[]
+     */
+    public static byte[] trim (byte[] array, int length) {
+        byte[] trimmedArray = new byte[length];
+        System.arraycopy(array, 0, trimmedArray, 0, length);
+        return  trimmedArray;
+    }
+
+    /**
+     * Returns true if the string is zero-filled (all '0' characters).
+     * @param s the string to test
+     * @return true if the string is zero-filled ( 0 char filled )
+     **/
+    public static boolean isZero( String s ) {
+        int i = 0, len = s.length();
+        while ( i < len && s.charAt( i ) == '0'){
+            i++;
+        }
+        return i >= len;
+    }
+
+    /**
+     * Returns true if the string is blank-filled (all space characters).
+     * @param s the string to test
+     * @return true if the string is blank filled (space char filled)
+     */
+    public static boolean isBlank( String s ){
+        return s.trim().length() == 0;
+    }
+
+    /**
+     * Returns true if the string contains only alphanumeric characters.
+     * @param s the string to test
+     * @return true if the string is alphanumeric
+     **/
+    public static boolean isAlphaNumeric ( String s ) {
+        int len = s.length();
+        for (int i=0; i<len; i++) {
+            char c = s.charAt(i);
+            if (!Character.isLetterOrDigit(s.charAt(i)))
+                return false;
+        }
+        return len > 0;
+    }
+
+    /**
+     * Returns true if the string represents a number in the specified radix.
+     * @param s the string to test
+     * @param radix the radix to use for digit validation
+     * @return true if the string represents a valid number in the given radix
+     **/
+    public static boolean isNumeric ( String s, int radix ) {
+        int i = 0, len = s.length();
+        while ( i < len && Character.digit(s.charAt(i), radix) > -1  ){
+            i++;
+        }
+        return i >= len && len > 0;
+    }
+
+    /**
+     * Returns the last n characters of the passed String, left-padding with '0' where required.
+     * 
+     * @param s String to take from
+     * @param n number of characters to take
+     * @return String (may be null)
+     * @throws ISOException if zero-padding fails
+     */
+    public static String takeLastN(String s,int n) throws ISOException {
+        if (s.length()>n) {
+            return s.substring(s.length()-n);
+        }
+        else {
+            if (s.length()<n){
+                return zeropad(s,n);                
+            }
+            else {
+                return s;
+            }
+        }
+    }
+
+    /**
+     * Returns the first n characters of the passed String, left-padding with '0' where required.
+     * 
+     * @param s String to take from
+     * @param n number of characters to take
+     * @return String (may be null)
+     * @throws ISOException if zero-padding fails
+     */
+    public static String takeFirstN(String s,int n) throws ISOException {
+        if (s.length()>n) {
+            return s.substring(0,n);
+        }
+        else {
+            if (s.length()<n){
+                return zeropad(s,n);                
+            }
+            else {
+                return s;
+            }
+        }
+    }
+
+    /**
+     * Converts a string[] or multiple strings into one comma-delimited String.
+     *
+     * Takes care of escaping commas using a backlash
+     * @see ISOUtil#commaDecode(String)
+     * @param ss string array to be comma encoded
+     * @return comma encoded string
+     */
+    public static String commaEncode (String... ss) {
+        return charEncode(',', ss);
+    }
+
+    /**
+     * Decodes a comma encoded String as encoded by commaEncode
+     * @see ISOUtil#commaEncode(String[])
+     * @param s the command encoded String
+     * @return String[]
+     */
+    public static String[] commaDecode (String s) {
+        return charDecode(',', s);
+    }
+
+    /**
+     * Decodes a comma encoded String returning element in position i
+     * @param s comma encoded string
+     * @param i position (starts at 0)
+     * @return element in position i of comma encoded string, or null
+     */
+    public static String commaDecode (String s, int i) {
+        String[] ss = commaDecode(s);
+        int l = ss.length;
+        return i >= 0 && i < l ? ss[i] : null;
+    }
+
+    /**
+     * Converts a string[] or multiple strings into one char-delimited String.
+     *
+     * Takes care of escaping char using a backlash
+     *
+     * NOTE: for backward compatibility, an empty String returns a zero-length array
+     *
+     * @see ISOUtil#charDecode(char, String)
+     * @param delimiter char used to delimit
+     * @param ss string array to be char encoded
+     * @return char encoded string
+     */
+    public static String charEncode (char delimiter, String... ss) {
+        StringJoiner sj = new StringJoiner(String.valueOf(delimiter));
+        for (String s : ss) {
+            if (s == null || s.length() == 0) {
+                sj.add("");
+                continue;
+            }
+            StringBuilder sb = new StringBuilder();
+            for (char c : s.toCharArray()) {
+                if (c == delimiter || c == '\\') {
+                    sb.append("\\");
+                }
+                sb.append(c);
+            }
+            sj.add(sb.toString());
+        }
+        return sj.toString();
+    }
+
+    /**
+     * Decodes a char encoded String as encoded by charEncode
+     * @see ISOUtil#charEncode(char, String[])
+     * @param delimiter char used to delimit
+     * @param s the char encoded String
+     * @return String[]
+     */
+    public static String[] charDecode (char delimiter, String s) {
+        if (s == null) {
+            return null;
+        }
+        if (s.length() == 0) {
+            return new String[0];
+        }
+        List<String> l = new ArrayList<>();
+        StringBuilder sb = new StringBuilder();
+        boolean escaped = false;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (!escaped) {
+                if (c == '\\'){
+                    escaped = true;
+                    continue;
+                }
+                if (c == delimiter){
+                    l.add(sb.toString());
+                    sb = new StringBuilder();
+                    continue;
+                }
+            }
+            sb.append(c);
+            escaped = false;
+        }
+        l.add(sb.toString());
+        return l.toArray(new String[l.size()]);
+    }
+
+    /**
+     * Decodes a char encoded String returning element in position i
+     * @param s comma encoded string
+     * @param delimiter char used to delimit
+     * @param i position (starts at 0)
+     * @return element in position i of comma encoded string, or empty
+     */
+    public static String charDecode(String s, char delimiter, int i) {
+        if (s == null || s.length() == 0) {
+            return "";
+        }
+        String[] split = charDecode(delimiter, s);
+        if (split.length <= 0) {
+            return "";
+        } else {
+            return i < split.length ? split[i] : "";
+        }
+    }
+
     // ───── Methods outside current ISOUtil TCK coverage ─────
 
     private static String protectLegacy(String s, char mask) {
@@ -945,19 +1419,7 @@ public class ISOUtil {
 
 
 
-    /**
-     * Pads {@code data} as per ISO/IEC 9797-1, method 2.
-     * @param data Data to be padded.
-     * @return Returns {@code data} padded as per ISO/IEC 9797-1, method 2.
-     */
-    public static byte[] padISO9797Method2(byte[] data) {
-        byte[] t = new byte[data.length - data.length % 8 + 8];
-        System.arraycopy(data, 0, t, 0, data.length);
-        for (int i = data.length; i < t.length; i++)
-            t[i] = (byte) (i == data.length ? 0x80 : 0x00);
-        data = t;
-        return data;
-    }
+
 
     private static void validateBcd(String s) {
         for (int i = 0; i < s.length(); i++) {
@@ -1070,31 +1532,7 @@ public class ISOUtil {
     }
 
     
-    /**
-     * converts a BitSet into a binary field
-     * used in pack routines
-     *
-     * This method will set bits 0 (and 65) if there's a secondary (and tertiary) bitmap
-     * (i.e., if the bitmap length is > 64 (and > 128))
-     *
-     * @param b - the BitSet
-     * @param bytes - number of bytes to return
-     * @return binary representation
-     */    
-    public static byte[] bitSet2byte (BitSet b, int bytes)
-    {
-        int len = bytes * 8;
-        
-        byte[] d = new byte[bytes];
-        for (int i=0; i<len; i++) 
-            if (b.get(i+1))                     // +1 because we don't use bit 0 of the BitSet
-                d[i >> 3] |= 0x80 >> i % 8;
-        if (len>64)
-            d[0] |= 0x80;
-        if (len>128)
-            d[8] |= 0x80;
-        return d;
-    }
+
     
     /**
      * Converts a BitSet to an int value.
@@ -1146,90 +1584,16 @@ public class ISOUtil {
         return bs;
     }
 
-    /**
-     * Converts a binary representation of a Bitmap field
-     * into a Java BitSet
-     * @param b - binary representation
-     * @param offset - staring offset
-     * @param bitZeroMeansExtended - true for ISO-8583
-     * @return java BitSet object
-     */
-    public static BitSet byte2BitSet 
-        (byte[] b, int offset, boolean bitZeroMeansExtended)
-    {
-        int len = bitZeroMeansExtended ?
-                (b[offset] & 0x80) == 0x80 ? 128 : 64 : 64;
-        BitSet bmap = new BitSet (len);
-        for (int i=0; i<len; i++) 
-            if ((b[offset + (i >> 3)] & 0x80 >> i % 8) > 0)
-                bmap.set(i+1);
-        return bmap;
-    }
-
-
-    /**
-     * Converts a binary representation of a Bitmap field
-     * into a Java BitSet.
-     *
-     * The byte[] will be fully consumed, and fed into the given BitSet starting at bitOffset+1
-     *
-     * @param bmap - BitSet
-     * @param b - hex representation
-     * @param bitOffset - (i.e. 0 for primary bitmap, 64 for secondary)
-     * @return the same java BitSet object given as first argument
-     */
-    public static BitSet byte2BitSet (BitSet bmap, byte[] b, int bitOffset)
-    {
-        int len = b.length << 3;
-        for (int i=0; i<len; i++) 
-            if ((b[i >> 3] & 0x80 >> i % 8) > 0)
-                bmap.set(bitOffset + i + 1);
-        return bmap;
-    }
-
-    /**
-     * Converts an ASCII representation of a Bitmap field
-     * into a Java BitSet
-     * @param b - hex representation
-     * @param offset - starting offset
-     * @param bitZeroMeansExtended - true for ISO-8583
-     * @return java BitSet object
-     */
-    public static BitSet hex2BitSet 
-        (byte[] b, int offset, boolean bitZeroMeansExtended)
-    {
-        int len = bitZeroMeansExtended ?
-                    (Character.digit((char)b[offset],16) & 0x08) == 8 ? 128 : 64 :
-                  64;
-        BitSet bmap = new BitSet (len);
-        for (int i=0; i<len; i++) {
-            int digit = Character.digit((char)b[offset + (i >> 2)], 16);
-            if ((digit & 0x08 >> i%4) > 0)
-                bmap.set(i+1);
-        }
-        return bmap;
-    }
 
 
 
-    /**
-     * Converts an ASCII representation of a Bitmap field
-     * into a Java BitSet
-     * @param bmap - BitSet
-     * @param b - hex representation
-     * @param bitOffset - (i.e. 0 for primary bitmap, 64 for secondary)
-     * @return java BitSet object
-     */
-    public static BitSet hex2BitSet (BitSet bmap, byte[] b, int bitOffset)
-    {
-        int len = b.length << 2;
-        for (int i=0; i<len; i++) {
-            int digit = Character.digit((char)b[i >> 2], 16);
-            if ((digit & 0x08 >> i%4) > 0)
-                bmap.set (bitOffset + i + 1);
-        }
-        return bmap;
-    }
+
+
+
+
+
+
+
 
 
 
@@ -1272,134 +1636,22 @@ public class ISOUtil {
         }
         return prefix + "." + suffix;
     }
-    /**
-     * prepare long value used as amount for display
-     * (implicit 2 decimals)
-     * @param l value
-     * @param len display len
-     * @return formated field
-     * @exception ISOException if the formatted value exceeds the requested length
-     */
-    public static String formatAmount(long l, int len) throws ISOException {
-        String buf = Long.toString(l);
-        if (l < 100)
-            buf = zeropad(buf, 3);
-        StringBuilder s = new StringBuilder(padleft (buf, len-1, ' ') );
-        s.insert(len-3, '.');
-        return s.toString();
-    }
 
-    /**
-     * XML normalizer
-     * @param s source String
-     * @param canonical true if we want to normalize \r and \n as well
-     * @return normalized string suitable for XML Output
-     */
-    public static String normalize (String s, boolean canonical) {
-        StringBuilder str = new StringBuilder();
 
-        int len = s != null ? s.length() : 0;
-        for (int i = 0; i < len; i++) {
-            char ch = s.charAt(i);
-            switch (ch) {
-                case '<': 
-                    str.append("&lt;");
-                    break;
-                case '>': 
-                    str.append("&gt;");
-                    break;
-                case '&': 
-                    str.append("&amp;");
-                    break;
-                case '"': 
-                    str.append("&quot;");
-                    break;
-                case '\'':
-                    str.append("&apos;");
-                    break;
-                case '\r':
-                case '\n':
-                    if (!canonical) {
-                        str.append("&#");
-                        str.append(Integer.toString(ch & 0xFF));
-                        str.append(';');
-                        break;
-                    }
-                    // else, default append char
-                default: 
-                    if (ch < 0x20) {
-                        str.append(String.format("\\u%04x", (int) (ch & 0xFF)));
-                    } else {
-                        str.append(ch);
-                    }
-            }
-        }
-        return str.toString();
-    }
 
-    /**
-     * Reverses the {@code \\uXXXX} escapes produced by {@code escapeUnicode}-style
-     * helpers, returning the original characters.
-     *
-     * @param s string possibly containing {@code \\uXXXX} escapes; may be {@code null}
-     * @return decoded string, or empty string when {@code s} is {@code null}
-     */
-    public static String stripUnicode (String s) {
-        StringBuilder sb = new StringBuilder();
-        int len = s != null ? s.length() : 0;
-        boolean escape = false;
-        for (int i = 0; i < len; i++) {
-            char ch = s.charAt(i);
-            if (ch == '\\' && i < len-5 && isInternalUnicodeSequence(s.substring(i+1, i+6))) {
-                sb.append((char) (Character.digit(s.charAt(i + 4), 16) << 4 | (Character.digit(s.charAt(i + 5), 16))));
-                i += 5;
-            } else
-                sb.append(ch);
-        }
-        return sb.toString();
-    }
+
+
 
     private static boolean isInternalUnicodeSequence(String s) {
         return unicodePattern.matcher(s).matches();
     }
-    /**
-     * XML normalizer (default canonical)
-     * @param s source String
-     * @return normalized string suitable for XML Output
-     */
-    public static String normalize (String s) {
-        return normalize(s, true);
-    }
 
 
 
-    /**
-     * Converts a whitespace-delimited string of numbers to an int array.
-     *
-     * @param s whitespace-delimited string of integer values
-     * @return array of parsed integers
-     */
-    public static int[] toIntArray(String s) {
-        StringTokenizer st = new StringTokenizer (s);
-        int[] array = new int [st.countTokens()];
-        for (int i=0; st.hasMoreTokens(); i++) 
-            array[i] = Integer.parseInt (st.nextToken());
-        return array;
-    }
 
-    /**
-     * Converts a whitespace-delimited string of tokens to a String array.
-     *
-     * @param s whitespace-delimited string of tokens
-     * @return array of string tokens
-     */
-    public static String[] toStringArray(String s) {
-        StringTokenizer st = new StringTokenizer (s);
-        String[] array = new String [st.countTokens()];
-        for (int i=0; st.hasMoreTokens(); i++) 
-            array[i] = st.nextToken();
-        return array;
-    }
+
+
+
 
     /**
      * Bitwise XOR between corresponding byte arrays represented in hex
@@ -1412,17 +1664,7 @@ public class ISOUtil {
         return hexString (xor);
     }
 
-    /**
-     * Trims a byte[] to a certain length
-     * @param array the byte[] to be trimmed
-     * @param length the wanted length
-     * @return the trimmed byte[]
-     */
-    public static byte[] trim (byte[] array, int length) {
-        byte[] trimmedArray = new byte[length];
-        System.arraycopy(array, 0, trimmedArray, 0, length);
-        return  trimmedArray;
-    }
+
 
 
 
@@ -1488,56 +1730,13 @@ public class ISOUtil {
         return fill < end ? s.substring( fill, end ): s.substring( fill-1, end );
     }
 
-    /**
-     * Returns true if the string is zero-filled (all '0' characters).
-     * @param s the string to test
-     * @return true if the string is zero-filled ( 0 char filled )
-     **/
-    public static boolean isZero( String s ) {
-        int i = 0, len = s.length();
-        while ( i < len && s.charAt( i ) == '0'){
-            i++;
-        }
-        return i >= len;
-    }
 
-    /**
-     * Returns true if the string is blank-filled (all space characters).
-     * @param s the string to test
-     * @return true if the string is blank filled (space char filled)
-     */
-    public static boolean isBlank( String s ){
-        return s.trim().length() == 0;
-    }
 
-    /**
-     * Returns true if the string contains only alphanumeric characters.
-     * @param s the string to test
-     * @return true if the string is alphanumeric
-     **/
-    public static boolean isAlphaNumeric ( String s ) {
-        int len = s.length();
-        for (int i=0; i<len; i++) {
-            char c = s.charAt(i);
-            if (!Character.isLetterOrDigit(s.charAt(i)))
-                return false;
-        }
-        return len > 0;
-    }
 
-    /**
-     * Returns true if the string represents a number in the specified radix.
-     * @param s the string to test
-     * @param radix the radix to use for digit validation
-     * @return true if the string represents a valid number in the given radix
-     **/
-    public static boolean isNumeric ( String s, int radix ) {
-        int i = 0, len = s.length();
-        while ( i < len && Character.digit(s.charAt(i), radix) > -1  ){
-            i++;
-        }
-        return i >= len && len > 0;
-    }
+
+
+
+
 
     /**
      * Converts a BitSet into an extended binary field
@@ -1815,49 +2014,9 @@ public class ISOUtil {
         return s;
     }
     
-    /**
-     * Returns the last n characters of the passed String, left-padding with '0' where required.
-     * 
-     * @param s String to take from
-     * @param n number of characters to take
-     * @return String (may be null)
-     * @throws ISOException if zero-padding fails
-     */
-    public static String takeLastN(String s,int n) throws ISOException {
-        if (s.length()>n) {
-            return s.substring(s.length()-n);
-        }
-        else {
-            if (s.length()<n){
-                return zeropad(s,n);                
-            }
-            else {
-                return s;
-            }
-        }
-    }
+
     
-    /**
-     * Returns the first n characters of the passed String, left-padding with '0' where required.
-     * 
-     * @param s String to take from
-     * @param n number of characters to take
-     * @return String (may be null)
-     * @throws ISOException if zero-padding fails
-     */
-    public static String takeFirstN(String s,int n) throws ISOException {
-        if (s.length()>n) {
-            return s.substring(0,n);
-        }
-        else {
-            if (s.length()<n){
-                return zeropad(s,n);                
-            }
-            else {
-                return s;
-            }
-        }
-    }
+
     /**
      * Converts a duration in milliseconds to a human-readable string (e.g. "1d 2h 3m 4s 500ms").
      *
@@ -1939,39 +2098,11 @@ public class ISOUtil {
     }
 
 
-    /**
-     * Converts a string[] or multiple strings into one comma-delimited String.
-     *
-     * Takes care of escaping commas using a backlash
-     * @see ISOUtil#commaDecode(String)
-     * @param ss string array to be comma encoded
-     * @return comma encoded string
-     */
-    public static String commaEncode (String... ss) {
-        return charEncode(',', ss);
-    }
 
-    /**
-     * Decodes a comma encoded String as encoded by commaEncode
-     * @see ISOUtil#commaEncode(String[])
-     * @param s the command encoded String
-     * @return String[]
-     */
-    public static String[] commaDecode (String s) {
-        return charDecode(',', s);
-    }
 
-    /**
-     * Decodes a comma encoded String returning element in position i
-     * @param s comma encoded string
-     * @param i position (starts at 0)
-     * @return element in position i of comma encoded string, or null
-     */
-    public static String commaDecode (String s, int i) {
-        String[] ss = commaDecode(s);
-        int l = ss.length;
-        return i >= 0 && i < l ? ss[i] : null;
-    }
+
+
+
 
     /**
      * Compute card's check digit (LUHN)
@@ -2097,92 +2228,11 @@ public class ISOUtil {
                 ).collect(Collectors.joining()));
     }
 
-    /**
-     * Converts a string[] or multiple strings into one char-delimited String.
-     *
-     * Takes care of escaping char using a backlash
-     *
-     * NOTE: for backward compatibility, an empty String returns a zero-length array
-     *
-     * @see ISOUtil#charDecode(char, String)
-     * @param delimiter char used to delimit
-     * @param ss string array to be char encoded
-     * @return char encoded string
-     */
-    public static String charEncode (char delimiter, String... ss) {
-        StringJoiner sj = new StringJoiner(String.valueOf(delimiter));
-        for (String s : ss) {
-            if (s == null || s.length() == 0) {
-                sj.add("");
-                continue;
-            }
-            StringBuilder sb = new StringBuilder();
-            for (char c : s.toCharArray()) {
-                if (c == delimiter || c == '\\') {
-                    sb.append("\\");
-                }
-                sb.append(c);
-            }
-            sj.add(sb.toString());
-        }
-        return sj.toString();
-    }
 
-    /**
-     * Decodes a char encoded String as encoded by charEncode
-     * @see ISOUtil#charEncode(char, String[])
-     * @param delimiter char used to delimit
-     * @param s the char encoded String
-     * @return String[]
-     */
-    public static String[] charDecode (char delimiter, String s) {
-        if (s == null) {
-            return null;
-        }
-        if (s.length() == 0) {
-            return new String[0];
-        }
-        List<String> l = new ArrayList<>();
-        StringBuilder sb = new StringBuilder();
-        boolean escaped = false;
-        for (int i = 0; i < s.length(); i++) {
-            char c = s.charAt(i);
-            if (!escaped) {
-                if (c == '\\'){
-                    escaped = true;
-                    continue;
-                }
-                if (c == delimiter){
-                    l.add(sb.toString());
-                    sb = new StringBuilder();
-                    continue;
-                }
-            }
-            sb.append(c);
-            escaped = false;
-        }
-        l.add(sb.toString());
-        return l.toArray(new String[l.size()]);
-    }
 
-    /**
-     * Decodes a char encoded String returning element in position i
-     * @param s comma encoded string
-     * @param delimiter char used to delimit
-     * @param i position (starts at 0)
-     * @return element in position i of comma encoded string, or empty
-     */
-    public static String charDecode(String s, char delimiter, int i) {
-        if (s == null || s.length() == 0) {
-            return "";
-        }
-        String[] split = charDecode(delimiter, s);
-        if (split.length <= 0) {
-            return "";
-        } else {
-            return i < split.length ? split[i] : "";
-        }
-    }
+
+
+
 
     /**
      * Converts each character in the string to its Unicode escape sequence (&#92;uXXXX format).
