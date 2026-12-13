@@ -872,9 +872,12 @@ public class ISOUtil {
     }
 
     /**
+     * Covered by the jPOS ISOUtil TCK (ISOUTIL-035).
+     * Returns an independent copy followed by byte 0x80 and enough zero bytes to reach the next eight-byte boundary. Empty and aligned inputs receive a full block. The source is unchanged.
      * Pads {@code data} as per ISO/IEC 9797-1, method 2.
      * @param data Data to be padded.
      * @return Returns {@code data} padded as per ISO/IEC 9797-1, method 2.
+     * @throws NullPointerException if a required input is null
      */
     public static byte[] padISO9797Method2(byte[] data) {
         byte[] t = new byte[data.length - data.length % 8 + 8];
@@ -886,6 +889,8 @@ public class ISOUtil {
     }
 
     /**
+     * Covered by the jPOS ISOUtil TCK (ISOUTIL-026).
+     * Exact width is in bytes. Rejects a field above 8L * bytes with IllegalArgumentException. Bit zero is ignored. Widths above eight synthesize bit 1; widths above sixteen synthesize bit 65. At sixteen bytes bit 65 remains data. Empty input still produces the requested width. The input is unchanged.
      * converts a BitSet into a binary field
      * used in pack routines
      *
@@ -895,10 +900,16 @@ public class ISOUtil {
      * @param b - the BitSet
      * @param bytes - number of bytes to return
      * @return binary representation
+     * @throws NullPointerException if a required input is null
+     * @throws IllegalArgumentException if width is negative or a field exceeds its capacity
      */    
     public static byte[] bitSet2byte (BitSet b, int bytes)
     {
-        int len = bytes * 8;
+        Objects.requireNonNull(b);
+        if (bytes < 0) throw new IllegalArgumentException("Negative bitmap width");
+        if ((long) b.length() - 1 > 8L * bytes)
+            throw new IllegalArgumentException("Field exceeds bitmap width");
+        int len = Math.multiplyExact(bytes, 8);
         
         byte[] d = new byte[bytes];
         for (int i=0; i<len; i++) 
@@ -912,12 +923,15 @@ public class ISOUtil {
     }
 
     /**
+     * Covered by the jPOS ISOUtil TCK (ISOUTIL-028).
+     * Reads from the supplied byte offset, ignoring trailing bytes. Disabled extension handling reads 64 bits. When enabled, bit 1 extends reading to 128 bits; bit 65 is always field data. Returns a new one-based BitSet and does not modify input. The caller must supply the indicated complete bitmap.
      * Converts a binary representation of a Bitmap field
      * into a Java BitSet
      * @param b - binary representation
      * @param offset - staring offset
      * @param bitZeroMeansExtended - true for ISO-8583
      * @return java BitSet object
+     * @throws NullPointerException if a required input is null
      */
     public static BitSet byte2BitSet 
         (byte[] b, int offset, boolean bitZeroMeansExtended)
@@ -932,6 +946,8 @@ public class ISOUtil {
     }
 
     /**
+     * Covered by the jPOS ISOUtil TCK (ISOUTIL-027).
+     * Accumulates ones MSB-first at one-based field bitOffset + 1, preserving existing fields on zero bits and returning the same BitSet. Source is unchanged. Both arguments and the complete final bit range (8 bits per byte, including zeros) are validated before mutation. Negative or overflowing bit offsets throw IndexOutOfBoundsException.
      * Converts a binary representation of a Bitmap field
      * into a Java BitSet.
      *
@@ -941,9 +957,17 @@ public class ISOUtil {
      * @param b - hex representation
      * @param bitOffset - (i.e. 0 for primary bitmap, 64 for secondary)
      * @return the same java BitSet object given as first argument
+     * @throws NullPointerException if a required input is null
+     * @throws IndexOutOfBoundsException if the bit offset or final position is invalid
      */
     public static BitSet byte2BitSet (BitSet bmap, byte[] b, int bitOffset)
     {
+        Objects.requireNonNull(bmap);
+        Objects.requireNonNull(b);
+        long end = (long) bitOffset + 8L * b.length;
+        if (bitOffset < 0 || end > Integer.MAX_VALUE)
+            throw new IndexOutOfBoundsException("Bitmap position outside integer range");
+
         int len = b.length << 3;
         for (int i=0; i<len; i++) 
             if ((b[i >> 3] & 0x80 >> i % 8) > 0)
@@ -952,12 +976,15 @@ public class ISOUtil {
     }
 
     /**
+     * Covered by the jPOS ISOUtil TCK (ISOUTIL-028).
+     * Reads from the supplied byte offset, ignoring trailing bytes. Disabled extension handling reads 64 bits. When enabled, bit 1 extends reading to 128 bits; bit 65 is always field data. Returns a new one-based BitSet and does not modify input. The caller must supply the indicated complete bitmap.
      * Converts an ASCII representation of a Bitmap field
      * into a Java BitSet
      * @param b - hex representation
      * @param offset - starting offset
      * @param bitZeroMeansExtended - true for ISO-8583
      * @return java BitSet object
+     * @throws NullPointerException if a required input is null
      */
     public static BitSet hex2BitSet 
         (byte[] b, int offset, boolean bitZeroMeansExtended)
@@ -975,15 +1002,27 @@ public class ISOUtil {
     }
 
     /**
+     * Covered by the jPOS ISOUtil TCK (ISOUTIL-027).
+     * Accumulates ASCII hex bits MSB-first at one-based field bitOffset + 1, preserving existing fields on zero bits and returning the same BitSet. Source is unchanged. Both arguments, all hex digits and the complete final bit range (4 bits per source byte, including zeros) are validated before mutation. Invalid digits throw IllegalArgumentException; negative or overflowing bit offsets throw IndexOutOfBoundsException.
      * Converts an ASCII representation of a Bitmap field
      * into a Java BitSet
      * @param bmap - BitSet
      * @param b - hex representation
      * @param bitOffset - (i.e. 0 for primary bitmap, 64 for secondary)
      * @return java BitSet object
+     * @throws NullPointerException if a required input is null
+     * @throws IndexOutOfBoundsException if the bit offset or final position is invalid
+     * @throws IllegalArgumentException if a source byte is not ASCII hexadecimal
      */
     public static BitSet hex2BitSet (BitSet bmap, byte[] b, int bitOffset)
     {
+        Objects.requireNonNull(bmap);
+        Objects.requireNonNull(b);
+        long end = (long) bitOffset + 4L * b.length;
+        if (bitOffset < 0 || end > Integer.MAX_VALUE)
+            throw new IndexOutOfBoundsException("Bitmap position outside integer range");
+        for (byte c : b) hexDigit((char) (c & 0xff));
+
         int len = b.length << 2;
         for (int i=0; i<len; i++) {
             int digit = Character.digit((char)b[i >> 2], 16);
@@ -994,6 +1033,8 @@ public class ISOUtil {
     }
 
     /**
+     * Covered by the jPOS ISOUtil TCK (ISOUTIL-034).
+     * Formats the full signed long range exactly as cents, with at least one integer digit, a period and two fractional digits. Width counts the sign and period in characters; space padding is on the left. Throws ISOException rather than truncating when the value cannot fit.
      * prepare long value used as amount for display
      * (implicit 2 decimals)
      * @param l value
@@ -1002,15 +1043,12 @@ public class ISOUtil {
      * @exception ISOException if the formatted value exceeds the requested length
      */
     public static String formatAmount(long l, int len) throws ISOException {
-        String buf = Long.toString(l);
-        if (l < 100)
-            buf = zeropad(buf, 3);
-        StringBuilder s = new StringBuilder(padleft (buf, len-1, ' ') );
-        s.insert(len-3, '.');
-        return s.toString();
+        return padleft(BigDecimal.valueOf(l, 2).toPlainString(), len, ' ');
     }
 
     /**
+     * Covered by the jPOS ISOUtil TCK (ISOUTIL-038).
+     * Canonical mode (the default overload) renders CR and LF as literal backslash-u000d and backslash-u000a. Noncanonical mode emits &amp;#13; and &amp;#10;. CRLF emits both in order. Null and empty input return an empty string.
      * XML normalizer
      * @param s source String
      * @param canonical true if we want to normalize \r and \n as well
@@ -1059,6 +1097,8 @@ public class ISOUtil {
     }
 
     /**
+     * Covered by the jPOS ISOUtil TCK (ISOUTIL-039).
+     * Decodes a literal backslash, lowercase u and four ASCII hexadecimal digits to one UTF-16 code unit; adjacent surrogate escapes form supplementary characters. Invalid/incomplete escapes are retained. Actual Unicode characters are unchanged. Null and empty input return an empty string. XMLPackager field value attributes use this decoding, so literal escape text is interpreted rather than preserved.
      * Reverses the {@code \\uXXXX} escapes produced by {@code escapeUnicode}-style
      * helpers, returning the original characters.
      *
@@ -1072,7 +1112,7 @@ public class ISOUtil {
         for (int i = 0; i < len; i++) {
             char ch = s.charAt(i);
             if (ch == '\\' && i < len-5 && isInternalUnicodeSequence(s.substring(i+1, i+6))) {
-                sb.append((char) (Character.digit(s.charAt(i + 4), 16) << 4 | (Character.digit(s.charAt(i + 5), 16))));
+                sb.append((char) Integer.parseInt(s.substring(i + 2, i + 6), 16));
                 i += 5;
             } else
                 sb.append(ch);
@@ -1081,6 +1121,8 @@ public class ISOUtil {
     }
 
     /**
+     * Covered by the jPOS ISOUtil TCK (ISOUTIL-038).
+     * Canonical mode (the default overload) renders CR and LF as literal backslash-u000d and backslash-u000a. Noncanonical mode emits &amp;#13; and &amp;#10;. CRLF emits both in order. Null and empty input return an empty string.
      * XML normalizer (default canonical)
      * @param s source String
      * @return normalized string suitable for XML Output
@@ -1090,24 +1132,34 @@ public class ISOUtil {
     }
 
     /**
+     * Covered by the jPOS ISOUtil TCK (ISOUTIL-040).
+     * Tokens must match [+-]?[0-9]+ and fit signed 32-bit range. Any malformed, non-ASCII or overflowing token throws NumberFormatException for the whole call. Separators are space, tab, CR, LF and form feed. Order is preserved; no tokens yields an empty array.
      * Converts a whitespace-delimited string of numbers to an int array.
      *
      * @param s whitespace-delimited string of integer values
      * @return array of parsed integers
+     * @throws NullPointerException if a required input is null
+     * @throws NumberFormatException if any token is malformed, non-ASCII or out of range
      */
     public static int[] toIntArray(String s) {
         StringTokenizer st = new StringTokenizer (s);
         int[] array = new int [st.countTokens()];
-        for (int i=0; st.hasMoreTokens(); i++) 
-            array[i] = Integer.parseInt (st.nextToken());
+        for (int i=0; st.hasMoreTokens(); i++) {
+            String token = st.nextToken();
+            if (!token.matches("[+-]?[0-9]+")) throw new NumberFormatException("Invalid integer token");
+            array[i] = Integer.parseInt(token);
+        }
         return array;
     }
 
     /**
+     * Covered by the jPOS ISOUtil TCK (ISOUTIL-040).
+     * Splits on space, tab, CR, LF and form feed, retaining token text and order without numeric conversion. No tokens yields an empty array.
      * Converts a whitespace-delimited string of tokens to a String array.
      *
      * @param s whitespace-delimited string of tokens
      * @return array of string tokens
+     * @throws NullPointerException if a required input is null
      */
     public static String[] toStringArray(String s) {
         StringTokenizer st = new StringTokenizer (s);
@@ -1118,10 +1170,13 @@ public class ISOUtil {
     }
 
     /**
+     * Covered by the jPOS ISOUtil TCK (ISOUTIL-033).
+     * Returns a fresh exact-length byte prefix without changing the source. Zero length returns a fresh empty array. Negative lengths throw NegativeArraySizeException; lengths above the source size throw ArrayIndexOutOfBoundsException.
      * Trims a byte[] to a certain length
      * @param array the byte[] to be trimmed
      * @param length the wanted length
      * @return the trimmed byte[]
+     * @throws NullPointerException if a required input is null
      */
     public static byte[] trim (byte[] array, int length) {
         byte[] trimmedArray = new byte[length];
@@ -1130,6 +1185,8 @@ public class ISOUtil {
     }
 
     /**
+     * Covered by the jPOS ISOUtil TCK (ISOUTIL-031).
+     * Requires at least one ASCII zero. Empty text, spaces, decimal points and non-ASCII zero digits are refused.
      * Returns true if the string is zero-filled (all '0' characters).
      * @param s the string to test
      * @return true if the string is zero-filled ( 0 char filled )
@@ -1139,56 +1196,71 @@ public class ISOUtil {
         while ( i < len && s.charAt( i ) == '0'){
             i++;
         }
-        return i >= len;
+        return len > 0 && i >= len;
     }
 
     /**
-     * Returns true if the string is blank-filled (all space characters).
+     * Covered by the jPOS ISOUtil TCK (ISOUTIL-030).
+     * Equivalent to s.trim().isEmpty(): accepts empty input and only UTF-16 characters U+0000 through U+0020. The historical name might better have been isWhiteSpace; this is not the Unicode whitespace predicate.
+     * Returns true if trimming U+0000 through U+0020 leaves no characters.
      * @param s the string to test
-     * @return true if the string is blank filled (space char filled)
+     * @return true for empty text or only characters removed by String.trim()
+     * @throws NullPointerException if a required input is null
      */
     public static boolean isBlank( String s ){
         return s.trim().length() == 0;
     }
 
     /**
+     * Covered by the jPOS ISOUtil TCK (ISOUTIL-029).
+     * Accepts only ASCII letters A–Z, a–z and digits 0–9; empty input returns false. Use isAlphaNumericUnicode for Unicode letters and digits.
      * Returns true if the string contains only alphanumeric characters.
      * @param s the string to test
      * @return true if the string is alphanumeric
      **/
     public static boolean isAlphaNumeric ( String s ) {
-        int len = s.length();
-        for (int i=0; i<len; i++) {
+        for (int i = 0; i < s.length(); i++) {
             char c = s.charAt(i);
-            if (!Character.isLetterOrDigit(s.charAt(i)))
-                return false;
+            if (!(c >= '0' && c <= '9' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z')) return false;
         }
-        return len > 0;
+        return !s.isEmpty();
     }
 
     /**
+     * Covered by the jPOS ISOUtil TCK (ISOUTIL-029).
+     * Accepts only ASCII radix digits: 0–9 and case-insensitive letters with values 10–35. Empty input returns false. A radix outside 2–36 throws IllegalArgumentException even for empty text. Use isNumericUnicode for Unicode code points.
      * Returns true if the string represents a number in the specified radix.
      * @param s the string to test
      * @param radix the radix to use for digit validation
      * @return true if the string represents a valid number in the given radix
-     **/
+     ** @throws IllegalArgumentException if radix is outside 2–36
+     */
     public static boolean isNumeric ( String s, int radix ) {
-        int i = 0, len = s.length();
-        while ( i < len && Character.digit(s.charAt(i), radix) > -1  ){
-            i++;
+        if (radix < 2 || radix > 36) throw new IllegalArgumentException("Invalid radix");
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            int digit = c >= '0' && c <= '9' ? c - '0'
+                : c >= 'A' && c <= 'Z' ? c - 'A' + 10
+                : c >= 'a' && c <= 'z' ? c - 'a' + 10 : -1;
+            if (digit < 0 || digit >= radix) return false;
         }
-        return i >= len && len > 0;
+        return !s.isEmpty();
     }
 
     /**
+     * Covered by the jPOS ISOUtil TCK (ISOUTIL-032).
+     * Width is in UTF-16 code units. Negative widths throw IllegalArgumentException, including on empty input. Zero returns empty text. Original length is compared before trimming: exact-width text is preserved, longer text is sliced, shorter text uses zeropad(String,int), preserving a leading minus.
      * Returns the last n characters of the passed String, left-padding with '0' where required.
      * 
      * @param s String to take from
      * @param n number of characters to take
-     * @return String (may be null)
+     * @return selected or zero-padded text
      * @throws ISOException if zero-padding fails
+     * @throws NullPointerException if a required input is null
+     * @throws IllegalArgumentException if n is negative
      */
     public static String takeLastN(String s,int n) throws ISOException {
+        if (n < 0) throw new IllegalArgumentException("Negative width");
         if (s.length()>n) {
             return s.substring(s.length()-n);
         }
@@ -1203,14 +1275,19 @@ public class ISOUtil {
     }
 
     /**
+     * Covered by the jPOS ISOUtil TCK (ISOUTIL-032).
+     * Width is in UTF-16 code units. Negative widths throw IllegalArgumentException, including on empty input. Zero returns empty text. Original length is compared before trimming: exact-width text is preserved, longer text is sliced, shorter text uses zeropad(String,int), preserving a leading minus.
      * Returns the first n characters of the passed String, left-padding with '0' where required.
      * 
      * @param s String to take from
      * @param n number of characters to take
-     * @return String (may be null)
+     * @return selected or zero-padded text
      * @throws ISOException if zero-padding fails
+     * @throws NullPointerException if a required input is null
+     * @throws IllegalArgumentException if n is negative
      */
     public static String takeFirstN(String s,int n) throws ISOException {
+        if (n < 0) throw new IllegalArgumentException("Negative width");
         if (s.length()>n) {
             return s.substring(0,n);
         }
@@ -1225,32 +1302,41 @@ public class ISOUtil {
     }
 
     /**
+     * Covered by the jPOS ISOUtil TCK (ISOUTIL-036).
+     * For non-null elements and delimiters other than backslash, encoders escape delimiters and backslashes and decoders restore them. Zero elements and one empty string share the empty encoding, which decodes to zero elements. With two or more elements, all empty positions survive. Inputs are unchanged.
      * Converts a string[] or multiple strings into one comma-delimited String.
      *
      * Takes care of escaping commas using a backlash
      * @see ISOUtil#commaDecode(String)
      * @param ss string array to be comma encoded
      * @return comma encoded string
+     * @throws NullPointerException if a required input is null
      */
     public static String commaEncode (String... ss) {
         return charEncode(',', ss);
     }
 
     /**
+     * Covered by the jPOS ISOUtil TCK (ISOUTIL-036).
+     * For non-null elements and delimiters other than backslash, encoders escape delimiters and backslashes and decoders restore them. Zero elements and one empty string share the empty encoding, which decodes to zero elements. With two or more elements, all empty positions survive. Inputs are unchanged.
      * Decodes a comma encoded String as encoded by commaEncode
      * @see ISOUtil#commaEncode(String[])
      * @param s the command encoded String
      * @return String[]
+     * Null source returns null.
      */
     public static String[] commaDecode (String s) {
         return charDecode(',', s);
     }
 
     /**
+     * Covered by the jPOS ISOUtil TCK (ISOUTIL-037).
+     * Returns the element at a zero-based index or null for any missing index, including negative indexes. Empty source has zero elements; trailing empty elements in nonempty encodings are retained. Null input throws NullPointerException.
      * Decodes a comma encoded String returning element in position i
      * @param s comma encoded string
      * @param i position (starts at 0)
      * @return element in position i of comma encoded string, or null
+     * @throws NullPointerException if a required input is null
      */
     public static String commaDecode (String s, int i) {
         String[] ss = commaDecode(s);
@@ -1259,6 +1345,8 @@ public class ISOUtil {
     }
 
     /**
+     * Covered by the jPOS ISOUtil TCK (ISOUTIL-036).
+     * For non-null elements and delimiters other than backslash, encoders escape delimiters and backslashes and decoders restore them. Zero elements and one empty string share the empty encoding, which decodes to zero elements. With two or more elements, all empty positions survive. Inputs are unchanged.
      * Converts a string[] or multiple strings into one char-delimited String.
      *
      * Takes care of escaping char using a backlash
@@ -1269,6 +1357,7 @@ public class ISOUtil {
      * @param delimiter char used to delimit
      * @param ss string array to be char encoded
      * @return char encoded string
+     * @throws NullPointerException if a required input is null
      */
     public static String charEncode (char delimiter, String... ss) {
         StringJoiner sj = new StringJoiner(String.valueOf(delimiter));
@@ -1290,11 +1379,14 @@ public class ISOUtil {
     }
 
     /**
+     * Covered by the jPOS ISOUtil TCK (ISOUTIL-036).
+     * For non-null elements and delimiters other than backslash, encoders escape delimiters and backslashes and decoders restore them. Zero elements and one empty string share the empty encoding, which decodes to zero elements. With two or more elements, all empty positions survive. Inputs are unchanged.
      * Decodes a char encoded String as encoded by charEncode
      * @see ISOUtil#charEncode(char, String[])
      * @param delimiter char used to delimit
      * @param s the char encoded String
      * @return String[]
+     * Null source returns null.
      */
     public static String[] charDecode (char delimiter, String s) {
         if (s == null) {
@@ -1327,22 +1419,42 @@ public class ISOUtil {
     }
 
     /**
+     * Covered by the jPOS ISOUtil TCK (ISOUTIL-037).
+     * Returns the element at a zero-based index or null for any missing index, including negative indexes. Empty source has zero elements; trailing empty elements in nonempty encodings are retained. Null input throws NullPointerException.
      * Decodes a char encoded String returning element in position i
      * @param s comma encoded string
      * @param delimiter char used to delimit
      * @param i position (starts at 0)
-     * @return element in position i of comma encoded string, or empty
+     * @return element in position i of comma encoded string, or null if missing
+     * @throws NullPointerException if a required input is null
      */
     public static String charDecode(String s, char delimiter, int i) {
-        if (s == null || s.length() == 0) {
-            return "";
-        }
+        Objects.requireNonNull(s);
         String[] split = charDecode(delimiter, s);
-        if (split.length <= 0) {
-            return "";
-        } else {
-            return i < split.length ? split[i] : "";
-        }
+        return i >= 0 && i < split.length ? split[i] : null;
+    }
+
+    /**
+     * Tests whole Unicode code points as radix digits. Covered by the jPOS ISOUtil TCK (ISOUTIL-029).
+     * @param s text; empty text returns false
+     * @param radix radix from 2 through 36
+     * @return true when every code point is a digit in the radix
+     * @throws IllegalArgumentException if radix is outside 2–36, even for empty text
+     * @throws NullPointerException if s is null and the radix is valid
+     */
+    public static boolean isNumericUnicode(String s, int radix) {
+        if (radix < 2 || radix > 36) throw new IllegalArgumentException("Invalid radix");
+        return !s.isEmpty() && s.codePoints().allMatch(c -> Character.digit(c, radix) >= 0);
+    }
+
+    /**
+     * Tests whole Unicode code points as letters or digits. Covered by the jPOS ISOUtil TCK (ISOUTIL-029).
+     * @param s text; empty text returns false
+     * @return true when every code point is a letter or digit
+     * @throws NullPointerException if s is null
+     */
+    public static boolean isAlphaNumericUnicode(String s) {
+        return !s.isEmpty() && s.codePoints().allMatch(Character::isLetterOrDigit);
     }
 
     // ───── Methods outside current ISOUtil TCK coverage ─────
@@ -1643,7 +1755,12 @@ public class ISOUtil {
 
 
     private static boolean isInternalUnicodeSequence(String s) {
-        return unicodePattern.matcher(s).matches();
+        if (s.length() != 5 || s.charAt(0) != 'u') return false;
+        for (int i = 1; i < 5; i++) {
+            char c = s.charAt(i);
+            if (!(c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F')) return false;
+        }
+        return true;
     }
 
 

@@ -40,6 +40,12 @@ import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantLock;
 
 /**
+ * Field value attributes decode literal backslash-u plus four ASCII hex digits
+ * into UTF-16 code units (ISOUTIL-039). Adjacent surrogate escapes produce a
+ * supplementary character. Actual Unicode characters round-trip through UTF-8;
+ * literal escape text is interpreted by {@link ISOUtil#stripUnicode(String)}.
+ * Malformed or incomplete escapes remain literal.
+
  * packs/unpacks ISOMsgs into XML representation
  *
  * @author apr@cs.com.uy
