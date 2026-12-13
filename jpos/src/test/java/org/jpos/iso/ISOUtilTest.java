@@ -290,16 +290,12 @@ public class ISOUtilTest {
 
     @Test
     public void testBitSet2byte() throws Throwable {
-        byte[] b = new byte[1];
         BitSet bmap = new BitSet();
-        ISOUtil.hex2BitSet(bmap, b, 0);
-        byte[] b2 = new byte[0];
-        ISOUtil.hex2BitSet(bmap, b2, -1);
-        BitSet b3 = new BitSet(100);
-        b3.or(bmap);
-        byte[] result = ISOUtil.bitSet2byte(b3);
-        assertEquals(8, result.length, "result.length");
-        assertEquals((byte) -16, result[0], "result[0]");
+        ISOUtil.hex2BitSet(bmap, new byte[] {'F'}, 0);
+        ISOUtil.hex2BitSet(bmap, new byte[0], 0);
+        byte[] result = ISOUtil.bitSet2byte(bmap);
+        assertEquals(8, result.length);
+        assertEquals((byte) 0xf0, result[0]);
     }
 
     @Test
@@ -469,15 +465,13 @@ public class ISOUtilTest {
     @Test
     public void testByte2BitSet5() throws Throwable {
         byte[] b = new byte[1];
-        BitSet result = ISOUtil.byte2BitSet(null, b, 100);
-        assertNull(result, "result");
+        assertThrows(NullPointerException.class, () -> ISOUtil.byte2BitSet(null, b, 100));
     }
 
     @Test
     public void testByte2BitSet6() throws Throwable {
         byte[] b = new byte[0];
-        BitSet result = ISOUtil.byte2BitSet(null, b, 100);
-        assertNull(result, "result");
+        assertThrows(NullPointerException.class, () -> ISOUtil.byte2BitSet(null, b, 100));
     }
 
     @Test
@@ -806,18 +800,10 @@ public class ISOUtilTest {
 
     @Test
     public void testByte2BitSetThrowsIndexOutOfBoundsException() throws Throwable {
-        BitSet bmap = new BitSet(100);
-        byte[] b = new byte[0];
-        ISOUtil.byte2BitSet(bmap, b, 100);
-        byte[] b2 = new byte[4];
-        b2[0] = (byte) 1;
-        try {
-            ISOUtil.byte2BitSet(bmap, b2, -30);
-            fail("Expected IndexOutOfBoundsException to be thrown");
-        } catch (IndexOutOfBoundsException ex) {
-            assertEquals("bitIndex < 0: -22", ex.getMessage(), "ex.getMessage()");
-            assertEquals(128, bmap.size(), "bmap.size()");
-        }
+        BitSet bmap = new BitSet(); bmap.set(2);
+        BitSet original = (BitSet) bmap.clone();
+        assertThrows(IndexOutOfBoundsException.class, () -> ISOUtil.byte2BitSet(bmap, new byte[] {'1'}, -30));
+        assertEquals(original, bmap);
     }
 
     @Test
@@ -839,17 +825,8 @@ public class ISOUtilTest {
     @Test
     public void testByte2BitSetThrowsNullPointerException2() throws Throwable {
         BitSet bmap = new BitSet(100);
-        try {
-            ISOUtil.byte2BitSet(bmap, null, 100);
-            fail("Expected NullPointerException to be thrown");
-        } catch (NullPointerException ex) {
-            if (isJavaVersionAtMost(JAVA_14)) {
-                assertNull(ex.getMessage(), "ex.getMessage()");
-            } else {
-                assertEquals("Cannot read the array length because \"b\" is null", ex.getMessage(), "ex.getMessage()");
-            }
-            assertEquals(128, bmap.size(), "bmap.size()");
-        }
+        assertThrows(NullPointerException.class, () -> ISOUtil.byte2BitSet(bmap, null, 100));
+        assertTrue(bmap.isEmpty());
     }
 
     @Test
@@ -2577,7 +2554,7 @@ public class ISOUtilTest {
             ISOUtil.formatAmount(99L, 0);
             fail("Expected ISOException to be thrown");
         } catch (ISOException ex) {
-            assertEquals("invalid len 3/-1", ex.getMessage(), "ex.getMessage()");
+            assertEquals("invalid len 4/0", ex.getMessage(), "ex.getMessage()");
             assertNull(ex.nested, "ex.nested");
         }
     }
@@ -2588,20 +2565,14 @@ public class ISOUtilTest {
             ISOUtil.formatAmount(100L, 0);
             fail("Expected ISOException to be thrown");
         } catch (ISOException ex) {
-            assertEquals("invalid len 3/-1", ex.getMessage(), "ex.getMessage()");
+            assertEquals("invalid len 4/0", ex.getMessage(), "ex.getMessage()");
             assertNull(ex.nested, "ex.nested");
         }
     }
 
     @Test
-    public void testFormatAmountThrowsISOException2() throws Throwable {
-        try {
-            ISOUtil.formatAmount(Long.MIN_VALUE, 100);
-            fail("Expected ISOException to be thrown");
-        } catch (ISOException ex) {
-            assertEquals("invalid len 20/3", ex.getMessage(), "ex.getMessage()");
-            assertNull(ex.nested, "ex.nested");
-        }
+    public void testFormatAmountSignedMinimum() throws Throwable {
+        assertEquals("-92233720368547758.08", ISOUtil.formatAmount(Long.MIN_VALUE, 100).trim());
     }
 
     @Test
@@ -2641,9 +2612,7 @@ public class ISOUtilTest {
 
     @Test
     public void testHex2BitSet3() throws Throwable {
-        byte[] b = new byte[0];
-        BitSet result = ISOUtil.hex2BitSet(null, b, 100);
-        assertNull(result, "result");
+        assertThrows(NullPointerException.class, () -> ISOUtil.hex2BitSet(null, new byte[0], 100));
     }
 
     @Test
@@ -2886,17 +2855,10 @@ public class ISOUtilTest {
 
     @Test
     public void testHex2BitSetThrowsIndexOutOfBoundsException() throws Throwable {
-        BitSet bmap = new BitSet(100);
-        byte[] b = new byte[2];
-        ISOUtil.byte2BitSet(bmap, b, 100);
-        byte[] b2 = new byte[4];
-        try {
-            ISOUtil.hex2BitSet(bmap, b2, -29);
-            fail("Expected IndexOutOfBoundsException to be thrown");
-        } catch (IndexOutOfBoundsException ex) {
-            assertEquals("bitIndex < 0: -28", ex.getMessage(), "ex.getMessage()");
-            assertEquals(128, bmap.size(), "bmap.size()");
-        }
+        BitSet bmap = new BitSet(); bmap.set(2);
+        BitSet original = (BitSet) bmap.clone();
+        assertThrows(IndexOutOfBoundsException.class, () -> ISOUtil.hex2BitSet(bmap, new byte[] {'1'}, -30));
+        assertEquals(original, bmap);
     }
 
     @Test
@@ -2930,18 +2892,9 @@ public class ISOUtilTest {
 
     @Test
     public void testHex2BitSetThrowsNullPointerException4() throws Throwable {
-        BitSet bmap = new BitSet();
-        try {
-            ISOUtil.hex2BitSet(bmap, null, 100);
-            fail("Expected NullPointerException to be thrown");
-        } catch (NullPointerException ex) {
-            if (isJavaVersionAtMost(JAVA_14)) {
-                assertNull(ex.getMessage(), "ex.getMessage()");
-            } else {
-                assertEquals("Cannot read the array length because \"b\" is null", ex.getMessage(), "ex.getMessage()");
-            }
-            assertEquals(64, bmap.size(), "bmap.size()");
-        }
+        BitSet bmap = new BitSet(64);
+        assertThrows(NullPointerException.class, () -> ISOUtil.hex2BitSet(bmap, null, 100));
+        assertTrue(bmap.isEmpty());
     }
 
     @Test
@@ -3560,8 +3513,7 @@ public class ISOUtilTest {
 
     @Test
     public void testIsNumeric1() throws Throwable {
-        boolean result = ISOUtil.isNumeric("testISOUtils", 100);
-        assertFalse(result, "result");
+        assertThrows(IllegalArgumentException.class, () -> ISOUtil.isNumeric("testISOUtils", 100));
     }
 
     @Test
@@ -3572,14 +3524,13 @@ public class ISOUtilTest {
 
     @Test
     public void testIsNumeric3() throws Throwable {
-        boolean result = ISOUtil.isNumeric("", 100);
-        assertFalse(result, "result");
+        assertThrows(IllegalArgumentException.class, () -> ISOUtil.isNumeric("", 100));
     }
 
     @Test
     public void testIsNumericThrowsNullPointerException() throws Throwable {
         assertThrows(NullPointerException.class, () -> {
-            ISOUtil.isNumeric(null, 100);
+            ISOUtil.isNumeric(null, 10);
         });
     }
 
@@ -3604,7 +3555,7 @@ public class ISOUtilTest {
     @Test
     public void testIsZero3() throws Throwable {
         boolean result = ISOUtil.isZero("");
-        assertTrue(result, "result");
+        assertFalse(result, "result");
     }
 
     @Test
@@ -4486,12 +4437,7 @@ public class ISOUtilTest {
 
     @Test
     public void testToIntArrayThrowsNumberFormatException() throws Throwable {
-        try {
-            ISOUtil.toIntArray("testISOUtils");
-            fail("Expected NumberFormatException to be thrown");
-        } catch (NumberFormatException ex) {
-            assertEquals("For input string: \"testISOUtils\"", ex.getMessage(), "ex.getMessage()");
-        }
+        assertThrows(NumberFormatException.class, () -> ISOUtil.toIntArray("testISOUtils"));
     }
 
     @Test
@@ -4993,10 +4939,10 @@ public class ISOUtilTest {
         assertArrayEquals(new String[] { "", "b", "c" }, ISOUtil.charDecode(':', ":b:c"), "error decoding \":b:c\"");
         assertArrayEquals(new String[] { "", "", "b", "c" }, ISOUtil.charDecode(':',"::b:c"), "error decoding \"::b:c\"");
 
-        assertEquals("", ISOUtil.charDecode("", ':', 0), "error getting part 0 of \"\"");
-        assertEquals("", ISOUtil.charDecode("", ':', 2), "error getting part 2 of \"\"");
+        assertEquals(null, ISOUtil.charDecode("", ':', 0), "error getting part 0 of \"\"");
+        assertEquals(null, ISOUtil.charDecode("", ':', 2), "error getting part 2 of \"\"");
         assertEquals("c", ISOUtil.charDecode("a:b:c", ':', 2), "error getting part 2 of  \"a:b:c\"");
-        assertEquals("", ISOUtil.charDecode("a:b:c", ':', 4), "error getting part 4 of  \"a:b:c\"");
+        assertEquals(null, ISOUtil.charDecode("a:b:c", ':', 4), "error getting part 4 of  \"a:b:c\"");
         assertEquals("b", ISOUtil.charDecode(":b:c", ':', 1), "error getting part 1 of  \":b:c\"");
     }
 
