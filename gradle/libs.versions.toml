@@ -17,8 +17,8 @@ bouncycastle = "1.87"
 hamcrest = "3.0"
 hdrhistogram = "2.2.2"
 yaml = "2.7"
-micrometercore = "1.17.3"
-micrometerprometheus = "1.17.3"
+micrometercore = "1.18.0"
+micrometerprometheus = "1.18.0"
 jackson = '2.23.1'
 jdbm = '1.0'
 
