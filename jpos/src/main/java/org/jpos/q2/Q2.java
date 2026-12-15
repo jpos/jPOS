@@ -92,6 +92,7 @@ import java.util.jar.JarFile;
 import java.util.jar.Manifest;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
 
 import io.micrometer.core.instrument.binder.jvm.ClassLoaderMetrics;
@@ -157,7 +158,7 @@ public class Q2 implements FileFilter, Runnable {
     private CountDownLatch ready = new CountDownLatch(1);
     private CountDownLatch shutdown = new CountDownLatch(1);
     private volatile boolean shuttingDown;
-    private volatile int exitStatus;
+    private final AtomicInteger exitStatus = new AtomicInteger();
     private volatile Thread q2Thread;
     private String[] args;
     private boolean hasSystemLogger;
@@ -404,7 +405,7 @@ public class Q2 implements FileFilter, Runnable {
                 decorator.uninitialize();
             }
             if (exit && !shuttingDown)
-                System.exit(exitStatus);
+                System.exit(exitStatus.get());
         } catch (IllegalAccessError ignored) {
             // NOPMD OK to happen
         } catch (Exception e) {
@@ -413,7 +414,7 @@ public class Q2 implements FileFilter, Runnable {
             else
                 e.printStackTrace();
             if (exit)
-                System.exit (1);
+                System.exit (exitStatus.get() != 0 ? exitStatus.get() : 1);
         } finally {
             stopJFR();
         }
@@ -432,17 +433,23 @@ public class Q2 implements FileFilter, Runnable {
      * with a non-zero status, so that a supervisor (Kubernetes, systemd) sees a
      * failure instead of a clean stop. Only a standalone Q2 ({@link #main})
      * exits; an embedded Q2 only records the status, readable through
-     * {@link #getExitStatus()}. A shutdown started by the JVM shutdown hook
-     * does not exit with it, since the JVM is already exiting.</p>
+     * {@link #getExitStatus()}.</p>
      *
      * <p>The first non-zero status wins, so a later {@code shutdown(0)} or
      * {@link #shutdown()} does not hide the failure.</p>
      *
-     * @param status the process exit status
+     * <p>The JVM shutdown hook does not use the status, since the JVM is
+     * already exiting: a signal that arrives while Q2 is still undeploying
+     * after this call decides the exit code instead.</p>
+     *
+     * @param status the process exit status, from 0 to 255: an operating
+     *               system keeps only the low 8 bits, so 256 would read as 0
+     * @throws IllegalArgumentException if {@code status} is outside 0 to 255
      */
     public void shutdown (int status) {
-        if (exitStatus == 0)
-            exitStatus = status;
+        if (status < 0 || status > 255)
+            throw new IllegalArgumentException("exit status " + status + " is outside 0 to 255");
+        exitStatus.compareAndSet(0, status);
         shutdown(false);
     }
     /**
@@ -451,7 +458,7 @@ public class Q2 implements FileFilter, Runnable {
      * @return the exit status; {@code 0} unless a shutdown recorded another one
      */
     public int getExitStatus() {
-        return exitStatus;
+        return exitStatus.get();
     }
     /**
      * Returns whether Q2 has started and has not yet been shut down.

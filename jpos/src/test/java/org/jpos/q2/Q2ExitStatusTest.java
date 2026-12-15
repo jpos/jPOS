@@ -27,6 +27,7 @@ import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -53,6 +54,14 @@ class Q2ExitStatusTest {
         }
     }
 
+    /** Stops its Q2 with a clean {@code shutdown()}. */
+    public static class Stop extends QBeanSupport {
+        @Override
+        protected void startService() {
+            getServer().shutdown();
+        }
+    }
+
     @Test
     void standaloneQ2ExitsWithTheStatus(@TempDir Path dir) throws Exception {
         Path deploy = deployDir(dir, Refuse.class);
@@ -63,8 +72,12 @@ class Q2ExitStatusTest {
             .redirectErrorStream(true)
             .redirectOutput(dir.resolve("q2.log").toFile())
             .start();
-        assertTrue(process.waitFor(60, TimeUnit.SECONDS), "Q2 stops by itself");
-        assertEquals(STATUS, process.exitValue(), Files.readString(dir.resolve("q2.log")));
+        try {
+            assertTrue(process.waitFor(60, TimeUnit.SECONDS), "Q2 stops by itself");
+            assertEquals(STATUS, process.exitValue(), Files.readString(dir.resolve("q2.log")));
+        } finally {
+            process.destroyForcibly();
+        }
     }
 
     @Test
@@ -78,20 +91,25 @@ class Q2ExitStatusTest {
     }
 
     @Test
-    void aCleanShutdownExitsWithZero() {
-        Q2 q2 = new Q2(new String[0]);
-        q2.shutdown();
+    void aCleanShutdownExitsWithZero(@TempDir Path dir) throws Exception {
+        assertEquals(0, runEmbedded(deployDir(dir, Stop.class)).getExitStatus());
+    }
+
+    @Test
+    void aStatusOutsideOneByteIsRefused(@TempDir Path dir) {
+        Q2 q2 = new Q2(new String[] { "-d", dir.toString(), "-Nh" });
+        assertThrows(IllegalArgumentException.class, () -> q2.shutdown(256));
+        assertThrows(IllegalArgumentException.class, () -> q2.shutdown(-1));
         assertEquals(0, q2.getExitStatus());
     }
 
+    /** Runs Q2 on its own thread until the QBean stops it and every QBean is undeployed. */
     private static Q2 runEmbedded(Path deploy) throws InterruptedException {
         Q2 q2 = new Q2(new String[] { "-d", deploy.toString(), "-Nh" });
-        q2.start();
-        long deadline = System.currentTimeMillis() + 60_000;
-        while (System.currentTimeMillis() < deadline && (q2.getExitStatus() == 0 || q2.running()))
-            Thread.sleep(50);
-        assertFalse(q2.running(), "Q2 stops by itself");
-        q2.shutdown(true);
+        Thread worker = new Thread(q2);
+        worker.start();
+        worker.join(60_000);
+        assertFalse(worker.isAlive(), "Q2 stops by itself");
         return q2;
     }
 
