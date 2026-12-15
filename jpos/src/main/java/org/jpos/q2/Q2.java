@@ -157,6 +157,7 @@ public class Q2 implements FileFilter, Runnable {
     private CountDownLatch ready = new CountDownLatch(1);
     private CountDownLatch shutdown = new CountDownLatch(1);
     private volatile boolean shuttingDown;
+    private volatile int exitStatus;
     private volatile Thread q2Thread;
     private String[] args;
     private boolean hasSystemLogger;
@@ -403,7 +404,7 @@ public class Q2 implements FileFilter, Runnable {
                 decorator.uninitialize();
             }
             if (exit && !shuttingDown)
-                System.exit(0);
+                System.exit(exitStatus);
         } catch (IllegalAccessError ignored) {
             // NOPMD OK to happen
         } catch (Exception e) {
@@ -422,6 +423,35 @@ public class Q2 implements FileFilter, Runnable {
      */
     public void shutdown () {
         shutdown(false);
+    }
+    /**
+     * Initiates an orderly shutdown of Q2 and records the status the process
+     * exits with once every QBean is undeployed.
+     *
+     * <p>A QBean or participant that refuses a fatal configuration calls this
+     * with a non-zero status, so that a supervisor (Kubernetes, systemd) sees a
+     * failure instead of a clean stop. Only a standalone Q2 ({@link #main})
+     * exits; an embedded Q2 only records the status, readable through
+     * {@link #getExitStatus()}. A shutdown started by the JVM shutdown hook
+     * does not exit with it, since the JVM is already exiting.</p>
+     *
+     * <p>The first non-zero status wins, so a later {@code shutdown(0)} or
+     * {@link #shutdown()} does not hide the failure.</p>
+     *
+     * @param status the process exit status
+     */
+    public void shutdown (int status) {
+        if (exitStatus == 0)
+            exitStatus = status;
+        shutdown(false);
+    }
+    /**
+     * Returns the status Q2 exits with, as recorded by {@link #shutdown(int)}.
+     *
+     * @return the exit status; {@code 0} unless a shutdown recorded another one
+     */
+    public int getExitStatus() {
+        return exitStatus;
     }
     /**
      * Returns whether Q2 has started and has not yet been shut down.
@@ -1269,8 +1299,9 @@ public class Q2 implements FileFilter, Runnable {
         return builder;
     }
     /**
-     * Standalone entry point: instantiates Q2, requests {@code System.exit(0)}
-     * on shutdown, and starts the worker thread.
+     * Standalone entry point: instantiates Q2, requests {@code System.exit}
+     * with the {@link #getExitStatus() exit status} on shutdown, and starts the
+     * worker thread.
      *
      * @param args command-line arguments accepted by {@link #Q2(String[])}
      * @throws Exception if Q2 fails to construct or start
