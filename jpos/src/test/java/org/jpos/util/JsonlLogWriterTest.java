@@ -24,6 +24,8 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.jpos.core.SimpleConfiguration;
 import org.jpos.iso.ISOMsg;
+import org.jpos.iso.ISOUtil;
+import org.jpos.iso.packager.GenericPackager;
 import org.jpos.transaction.TransactionManager;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -120,6 +122,23 @@ public class JsonlLogWriterTest {
         assertFalse(output.contains("4111111111111111=2512"), "track2 must be wiped");
         assertFalse(output.contains("AABBCCDD"), "PIN block must be wiped");
         assertTrue(output.contains("[WIPED]"), "wiped fields should show [WIPED]");
+    }
+
+    @Test
+    void wipesBinaryFieldsOfAMessageWithAPackager() throws Exception {
+        ISOMsg m = new ISOMsg("0200");
+        m.setPackager(new GenericPackager("jar:packager/iso87binary.xml"));
+        m.set(11, "000001");
+        m.set(52, ISOUtil.hex2byte("0123456789ABCDEF"));
+
+        LogEvent ev = new LogEvent("receive");
+        ev.addMessage(m);
+        writer.write(ev);
+
+        String line = baos.toString().trim();
+        assertFalse(line.contains("0123456789ABCDEF"), "PIN block must not be logged");
+        assertTrue(line.contains("000001"), "the rest of the message is logged");
+        assertTrue(line.contains(ISOUtil.hexString(ProtectedLogListener.BINARY_WIPED)), line);
     }
 
     @Test
