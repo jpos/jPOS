@@ -149,8 +149,12 @@ public class JsonlLogWriter extends BaseLogEventWriter implements Configurable {
             protectField(m, field);
         }
         for (String field : wipeFields) {
-            if (m.hasField(field)) {
-                m.set(field, WIPED);
+            try {
+                Object v = m.getValue(field);
+                if (v != null)
+                    wipe(m, field, v);
+            } catch (ISOException ignored) {
+                // Match ProtectedLogListener behavior: invalid or absent paths are ignored.
             }
         }
         return dump(m);
@@ -172,11 +176,18 @@ public class JsonlLogWriter extends BaseLogEventWriter implements Configurable {
             if (v instanceof String s) {
                 m.set(field, ISOUtil.protect(s));
             } else if (v != null) {
-                m.set(field, WIPED);
+                wipe(m, field, v);
             }
         } catch (ISOException ignored) {
             // Match ProtectedLogListener behavior: invalid or absent paths are ignored.
         }
+    }
+
+    private static void wipe(ISOMsg m, String field, Object value) throws ISOException {
+        if (value instanceof byte[])
+            m.set(field, ProtectedLogListener.BINARY_WIPED);
+        else
+            m.set(field, WIPED);
     }
 
     private void initMapper() {
