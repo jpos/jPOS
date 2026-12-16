@@ -18,6 +18,10 @@
 
 package org.jpos.security.jceadapter;
 
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.HashMap;
 import java.util.Map;
 import static org.junit.jupiter.api.Assertions.*;
@@ -2725,6 +2729,26 @@ public class JCESecurityModuleTest {
         int s = 0;
         while (s < raw.length - 1 && raw[s] == 0) s++;
         return java.util.Arrays.copyOfRange(raw, s, raw.length);
+    }
+
+    @Test
+    public void concurrentIssuerKeyRecovery() throws Exception {
+        int workers = 8;
+        CountDownLatch ready = new CountDownLatch(workers);
+        Callable<Void> recover = () -> {
+            ready.countDown();
+            assertTrue(ready.await(10, TimeUnit.SECONDS));
+            for (int i = 0; i < 100; i++) {
+                EMVIssuerPublicKey key = jcesecmod.recoverIssuerPublicKey(
+                        pr9CaPublicKey, pr9HappyCert, pr9HappyRemainder, pr9IssuerExp, PR9_PAN);
+                assertArrayEquals(pr9IssuerModulus, key.modulus());
+            }
+            return null;
+        };
+        try (var pool = Executors.newFixedThreadPool(workers)) {
+            for (var result : pool.invokeAll(java.util.Collections.nCopies(workers, recover)))
+                result.get();
+        }
     }
 
     @Test
