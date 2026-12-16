@@ -120,18 +120,18 @@ public class JCESecurityModule extends BaseSMAdapter<SecureDESKey> {
      */
     private final static int KEY_T_RIGHT     = 5;
 
-    private static MessageDigest SHA1_MESSAGE_DIGEST = null;
-
     private static final byte[] _VARIANT_RIGHT_HALF = new byte[]
             {
                     (byte) 0xC0, (byte) 0xC0, (byte) 0xC0, (byte) 0xC0,
                     (byte) 0x00, (byte) 0x00, (byte) 0x00, (byte) 0x00
             };
 
-    static {
-      try {
-          SHA1_MESSAGE_DIGEST = MessageDigest.getInstance("SHA-1");
-      } catch (NoSuchAlgorithmException ex) {} //NOPMD: SHA-1 is a standard digest
+    private static byte[] sha1(byte[] input) {
+        try {
+            return MessageDigest.getInstance("SHA-1").digest(input);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-1 is unavailable", e);
+        }
     }
 
     /**
@@ -804,7 +804,7 @@ public class JCESecurityModule extends BaseSMAdapter<SecureDESKey> {
     private static byte[] formatPANPSNOptionB(String pan, String psn){
         byte[] b = preparePANPSN(pan, psn);
         //20-bytes sha-1 digest
-        byte[] r = SHA1_MESSAGE_DIGEST.digest(b);
+        byte[] r = sha1(b);
         //decimalized HEX string of digest
         String rs = decimalizeVisa(r);
         //return 16-bytes decimalizd digest
@@ -1395,7 +1395,7 @@ public class JCESecurityModule extends BaseSMAdapter<SecureDESKey> {
         if (remainderLen > 0)
             hashInput = ISOUtil.concat(hashInput, issuerPublicKeyRemainder);
         hashInput = ISOUtil.concat(hashInput, issuerPublicKeyExponent);
-        byte[] computedHash = SHA1_MESSAGE_DIGEST.digest(hashInput);
+        byte[] computedHash = sha1(hashInput);
         require(Arrays.equals(hashInCert, computedHash),
                 "Issuer Public Key Certificate hash validation failed");
 
@@ -1562,7 +1562,7 @@ public class JCESecurityModule extends BaseSMAdapter<SecureDESKey> {
         hashInput = ISOUtil.concat(hashInput, iccPublicKeyExponent);
         if (staticApplicationData != null && staticApplicationData.length > 0)
             hashInput = ISOUtil.concat(hashInput, staticApplicationData);
-        byte[] computedHash = SHA1_MESSAGE_DIGEST.digest(hashInput);
+        byte[] computedHash = sha1(hashInput);
         require(Arrays.equals(hashInCert, computedHash),
                 "ICC Public Key Certificate hash validation failed");
 
@@ -1666,7 +1666,7 @@ public class JCESecurityModule extends BaseSMAdapter<SecureDESKey> {
         byte[] hashInCert = Arrays.copyOfRange(recovered, nic - 21, nic - 1);
         byte[] hashInput  = Arrays.copyOfRange(recovered, 1, nic - 21);
         hashInput = ISOUtil.concat(hashInput, un);
-        byte[] computedHash = SHA1_MESSAGE_DIGEST.digest(hashInput);
+        byte[] computedHash = sha1(hashInput);
         require(Arrays.equals(hashInCert, computedHash),
                 "CDA SDAD hash validation failed");
 
@@ -1678,7 +1678,7 @@ public class JCESecurityModule extends BaseSMAdapter<SecureDESKey> {
 
         // 12. Transaction Data Hash binding
         byte[] txnHashInSDAD = Arrays.copyOfRange(recovered, 5 + ldn + 9, 5 + ldn + 29);
-        byte[] computedTxnHash = SHA1_MESSAGE_DIGEST.digest(
+        byte[] computedTxnHash = sha1(
                 transactionData == null ? new byte[0] : transactionData);
         require(Arrays.equals(txnHashInSDAD, computedTxnHash),
                 "CDA Transaction Data Hash binding failed");
@@ -1748,7 +1748,7 @@ public class JCESecurityModule extends BaseSMAdapter<SecureDESKey> {
         byte[] hashInput  = Arrays.copyOfRange(recovered, 1, nic - 21);
         if (ddolData != null && ddolData.length > 0)
             hashInput = ISOUtil.concat(hashInput, ddolData);
-        byte[] computedHash = SHA1_MESSAGE_DIGEST.digest(hashInput);
+        byte[] computedHash = sha1(hashInput);
         require(Arrays.equals(hashInCert, computedHash),
                 "SDAD hash validation failed");
 
@@ -1804,7 +1804,7 @@ public class JCESecurityModule extends BaseSMAdapter<SecureDESKey> {
         byte[] hashInput  = Arrays.copyOfRange(recovered, 1, ni - 21);
         if (sad != null && sad.length > 0)
             hashInput = ISOUtil.concat(hashInput, sad);
-        byte[] computedHash = SHA1_MESSAGE_DIGEST.digest(hashInput);
+        byte[] computedHash = sha1(hashInput);
         require(Arrays.equals(hashInCert, computedHash),
                 "SSAD hash validation failed");
 
