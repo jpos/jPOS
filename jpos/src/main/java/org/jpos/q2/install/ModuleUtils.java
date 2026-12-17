@@ -153,6 +153,9 @@ public class ModuleUtils
         List<String> resourceList = new ArrayList<>();
 
         JarURLConnection conn = (JarURLConnection) url.openConnection();
+        // The JDK shares a cached JarFile between all the readers of a jar. Closing it here
+        // would fail them with "Stream closed", so scan a private one.
+        conn.setUseCaches(false);
         try (JarFile jarFile = conn.getJarFile()) {
             Enumeration<JarEntry> entries = jarFile.entries();
             while (entries.hasMoreElements()) {
