@@ -91,6 +91,15 @@ class Q2ExitStatusTest {
     }
 
     @Test
+    void firstNonZeroStatusWins(@TempDir Path dir) {
+        Q2 q2 = new Q2(new String[] { "-d", dir.toString(), "-Nh" });
+        q2.shutdown(STATUS);
+        q2.shutdown(7);
+        q2.shutdown(0);
+        assertEquals(STATUS, q2.getExitStatus());
+    }
+
+    @Test
     void aCleanShutdownExitsWithZero(@TempDir Path dir) throws Exception {
         assertEquals(0, runEmbedded(deployDir(dir, Stop.class)).getExitStatus());
     }

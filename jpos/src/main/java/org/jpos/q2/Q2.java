@@ -413,8 +413,10 @@ public class Q2 implements FileFilter, Runnable {
                 log.error (e);
             else
                 e.printStackTrace();
-            if (exit)
-                System.exit (exitStatus.get() != 0 ? exitStatus.get() : 1);
+            if (exit) {
+                int status = exitStatus.get();
+                System.exit(status != 0 ? status : 1);
+            }
         } finally {
             stopJFR();
         }
