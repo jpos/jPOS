@@ -284,6 +284,9 @@ task createRevisionPropertyFile(type: GitRevisionTask) {
 task createBuildTimestampPropertyFile(type: BuildTimestampTask) {
     outputFile = "$sourceSets.main.output.resourcesDir/org/jpos/q2/buildinfo.properties" as File
     version = project.version
+    // The file holds the time of this build, so an earlier run's file is never up to date.
+    // PGPHelper.checkLicense compares a license's "valid through" date with it.
+    outputs.upToDateWhen { false }
 }
 
 processResources.dependsOn createBuildTimestampPropertyFile, createRevisionPropertyFile
