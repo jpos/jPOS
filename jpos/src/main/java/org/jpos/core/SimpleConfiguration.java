@@ -167,9 +167,9 @@ public class SimpleConfiguration implements Configuration, Serializable {
     public void load(String filename)
         throws IOException
     {
-        FileInputStream fis = new FileInputStream(filename);
-        props.load(new BufferedInputStream(fis));
-        fis.close();
+        try (FileInputStream fis = new FileInputStream(filename)) {
+            props.load(new BufferedInputStream(fis));
+        }
     }
     public synchronized void put (String name, Object value) {
         props.put (name, value);
@@ -201,3 +201,4 @@ public class SimpleConfiguration implements Configuration, Serializable {
 
     private static final long serialVersionUID = -6361797037366246968L;
 }
+
