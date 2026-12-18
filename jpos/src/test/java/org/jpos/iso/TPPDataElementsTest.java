@@ -116,6 +116,28 @@ public class TPPDataElementsTest {
         }
     }
 
+    @Test
+    public void testRelatedTransactionIdentifier() throws ISOException {
+        for (String resource : new String[] {"jar:packager/cmf.xml", "jar:packager/cmfv3.xml"}) {
+            GenericPackager packager = new GenericPackager(resource);
+            ISOMsgFieldPackager privateFields = (ISOMsgFieldPackager) packager.getFieldPackager(113);
+            ISOFieldPackager relatedId = ((ISOBasePackager) privateFields.getISOMsgPackager()).getFieldPackager(33);
+            assertInstanceOf(IFB_LLCHAR.class, relatedId, resource);
+            assertEquals(99, relatedId.getLength(), resource);
+
+            String rrn = "634512345678"; // a 12-character retrieval reference number
+            byte[] encoded = relatedId.pack(new ISOField(33, rrn));
+            assertEquals(0x12, encoded[0], resource); // one-byte BCD length prefix
+            assertArrayEquals(rrn.getBytes(java.nio.charset.StandardCharsets.US_ASCII),
+                java.util.Arrays.copyOfRange(encoded, 1, encoded.length), resource);
+
+            assertPackUnpackPreservesFieldValue(resource, "113.33", rrn);
+            assertPackUnpackPreservesFieldValue(resource, "113.33", "a".repeat(99));
+            assertThrows(ISOException.class,
+                () -> relatedId.pack(new ISOField(33, "a".repeat(100))), resource);
+        }
+    }
+
     private void assertPackUnpackPreservesFieldValue(String packagerResource, String fieldPath, String value) throws ISOException {
         ISOPackager p = new GenericPackager(packagerResource);
         ISOMsg m = new ISOMsg("2100");
