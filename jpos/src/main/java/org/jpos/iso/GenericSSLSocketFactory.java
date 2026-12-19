@@ -156,9 +156,9 @@ public class GenericSSLSocketFactory
 
         try{
             KeyStore ks = KeyStore.getInstance( "JKS" );
-            FileInputStream fis = new FileInputStream (new File (keyStore));
-            ks.load(fis,password.toCharArray());
-            fis.close();
+            try (FileInputStream fis = new FileInputStream (new File (keyStore))) {
+                ks.load(fis,password.toCharArray());
+            }
             KeyManagerFactory km = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
             km.init( ks, keyPassword.toCharArray() );
             KeyManager[] kma = km.getKeyManagers();
@@ -364,3 +364,4 @@ public class GenericSSLSocketFactory
         return cfg;
     }
 }
+
