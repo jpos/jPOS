@@ -138,6 +138,33 @@ public class TPPDataElementsTest {
         }
     }
 
+    @Test
+    void testOnBehalfAndSecurityServices() throws ISOException {
+        int[] lengths = {99, 99, 96, 96, 99, 30};
+        for (String resource : new String[] {"jar:packager/cmf.xml", "jar:packager/cmfv3.xml"}) {
+            GenericPackager packager = new GenericPackager(resource);
+            ISOMsgFieldPackager privateFields = (ISOMsgFieldPackager) packager.getFieldPackager(113);
+            ISOMsgFieldPackager services = (ISOMsgFieldPackager)
+              ((ISOBasePackager) privateFields.getISOMsgPackager()).getFieldPackager(76);
+            ISOBasePackager subFields = (ISOBasePackager) services.getISOMsgPackager();
+            ISOMsg m = new ISOMsg("2100");
+            for (int i = 1; i <= lengths.length; i++) {
+                ISOFieldPackager subField = subFields.getFieldPackager(i);
+                assertInstanceOf(IFB_LLCHAR.class, subField, resource + " 113.76." + i);
+                assertEquals(lengths[i - 1], subField.getLength(), resource + " 113.76." + i);
+                m.set("113.76." + i, String.valueOf(i).repeat(lengths[i - 1]));
+            }
+            assertPackUnpackPreservesFieldValue(resource, "113.76.1", "01V06V");
+
+            m.setPackager(packager);
+            ISOMsg unpacked = new ISOMsg();
+            unpacked.setPackager(packager);
+            unpacked.unpack(m.pack());
+            for (int i = 1; i <= lengths.length; i++)
+                assertEquals(m.getString("113.76." + i), unpacked.getString("113.76." + i), resource + " 113.76." + i);
+        }
+    }
+
     private void assertPackUnpackPreservesFieldValue(String packagerResource, String fieldPath, String value) throws ISOException {
         ISOPackager p = new GenericPackager(packagerResource);
         ISOMsg m = new ISOMsg("2100");
