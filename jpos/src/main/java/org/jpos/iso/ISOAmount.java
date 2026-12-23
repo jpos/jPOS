@@ -34,6 +34,7 @@ public class ISOAmount
     private int currencyCode;
     private String value;
     private BigDecimal amount;
+    private static final int MAX_DIGITS = 12;
 
     /** Default constructor. */
     public ISOAmount () {
@@ -59,11 +60,28 @@ public class ISOAmount
         super ();
         setFieldNumber(fieldNumber);
         this.currencyCode = currencyCode;
+        int decimals = ISOCurrency.getCurrency(currencyCode).getDecimals();
+        if (amount.signum() == 0) {
+            this.amount = BigDecimal.ZERO.setScale(decimals);
+            return;
+        }
+        long precision = amount.precision();
+        long scale = amount.scale();
+        if (precision - scale > MAX_DIGITS - decimals) {
+            throw new ISOException (
+              "amount too large, amount=" + amount + " scale=" + decimals
+            );
+        }
+        if (scale - decimals >= precision) {
+            throw new ISOException (
+              "rounding problem, amount=" + amount + " scale=" + decimals
+            );
+        }
         try {
-            this.amount = amount.setScale(ISOCurrency.getCurrency(currencyCode).getDecimals());
+            this.amount = amount.setScale(decimals);
         } catch (ArithmeticException e) {
             throw new ISOException (
-              "rounding problem, amount=" + amount + " scale=" + ISOCurrency.getCurrency(currencyCode).getDecimals()
+              "rounding problem, amount=" + amount + " scale=" + decimals
             );
         }
     }
