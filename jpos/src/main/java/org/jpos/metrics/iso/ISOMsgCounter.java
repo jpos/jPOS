@@ -33,6 +33,10 @@ public class ISOMsgCounter implements ISOMsgMetrics, LogSource, Configurable {
 
     // Store my meters for safe removal later on. Meters are uniquely identified by their Meter.Id.
     private final Set<Meter> meters = ConcurrentHashMap.newKeySet();
+    private final Set<Tags> fieldTags = ConcurrentHashMap.newKeySet();
+    private static final int MAX_FIELD_TAGS = 1000;
+    private static final int MAX_TAG_VALUE_LENGTH = 64;
+    private static final String OTHER = "other";
     private boolean frozen = false;
 
     // custom properties
@@ -118,7 +122,7 @@ public class ISOMsgCounter implements ISOMsgMetrics, LogSource, Configurable {
     public void recordMessage(ISOMsg m) {
         if (registry != null && m != null)  {
             throwIfFrozen(false);
-            Tags ft = resolveFieldTags(m, fieldSet);
+            Tags ft = limit(resolveFieldTags(m, fieldSet));
             Counter c = MeterFactory.updateCounter(registry,
                         getMetricName(),
                         tags.and(ft),
@@ -132,7 +136,7 @@ public class ISOMsgCounter implements ISOMsgMetrics, LogSource, Configurable {
     public void recordMessage(ISOMsg m, MeterInfo meterInfo) {
         if (registry != null && m != null)  {
             throwIfFrozen(false);
-            Tags ft = resolveFieldTags(m, fieldSet);
+            Tags ft = limit(resolveFieldTags(m, fieldSet));
             String myName = getMetricName();
 
             Counter c;
@@ -183,6 +187,7 @@ public class ISOMsgCounter implements ISOMsgMetrics, LogSource, Configurable {
                 registry.remove(m);
             });
             meters.clear();
+            fieldTags.clear();
             if (evt != null)
                 Logger.log(evt);
         }
@@ -362,6 +367,21 @@ public class ISOMsgCounter implements ISOMsgMetrics, LogSource, Configurable {
             tt = tt.and(ent.getKey(), val);
         }
         return tt;
+    }
+
+    private Tags limit(Tags ft) {
+        if (fieldTags.contains(ft))
+            return ft;
+        boolean accept = fieldTags.size() < MAX_FIELD_TAGS;
+        Tags other = Tags.empty();
+        for (Tag t : ft) {
+            accept = accept && t.getValue().length() <= MAX_TAG_VALUE_LENGTH;
+            other = other.and(t.getKey(), OTHER);
+        }
+        if (!accept)
+            return other;
+        fieldTags.add(ft);
+        return ft;
     }
 
 
