@@ -434,19 +434,27 @@ public class XMLPackager extends DefaultHandler
     }
 
     private int parseDecimalOrHexId(String id) throws SAXException {
+        int n;
         try {
-            return id.startsWith("0x") || id.startsWith("0X") ? Integer.parseInt(id.substring(2), 16) : Integer.parseInt(id);
+            n = id.startsWith("0x") || id.startsWith("0X") ? Integer.parseInt(id.substring(2), 16) : Integer.parseInt(id);
         } catch (NumberFormatException ex) {
             throw new SAXException("Invalid id " + id, ex);
         }
+        if (n < 0)
+            throw new SAXException("Invalid id " + id);
+        return n;
     }
 
     private int parseHexId(String id) throws SAXException {
+        int n;
         try {
             String normalized = id.startsWith("0x") || id.startsWith("0X") ? id.substring(2) : id;
-            return Integer.parseInt(normalized, 16);
+            n = Integer.parseInt(normalized, 16);
         } catch (NumberFormatException ex) {
             throw new SAXException("Invalid hex id " + id, ex);
         }
+        if (n < 0)
+            throw new SAXException("Invalid hex id " + id);
+        return n;
     }
 }
