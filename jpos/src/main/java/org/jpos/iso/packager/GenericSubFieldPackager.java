@@ -146,7 +146,10 @@ public class GenericSubFieldPackager extends GenericPackager implements ISOSubFi
                 bout.write(b);
             }
 
-            for (int i=getFirstField(); i<=m.getMaxField(); i++) 
+            int maxField = m.getMaxField();
+            if (maxField >= fld.length)
+                throw new ISOException ("invalid subfield " + maxField);
+            for (int i=getFirstField(); i<=maxField; i++)
             {
                 c = (ISOComponent) fields.get (i);
                 if (c == null && !emitBitMap())

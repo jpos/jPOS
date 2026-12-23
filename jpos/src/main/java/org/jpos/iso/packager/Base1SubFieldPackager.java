@@ -144,7 +144,10 @@ public class Base1SubFieldPackager extends ISOBasePackager
                 bout.write(b);
             }
 
-            for (int i=getFirstField(); i<=m.getMaxField(); i++) 
+            int maxField = m.getMaxField();
+            if (maxField >= fld.length)
+                throw new ISOException ("invalid subfield " + maxField);
+            for (int i=getFirstField(); i<=maxField; i++)
             {
                 if ((c = (ISOComponent) fields.get (i)) != null)
                 {

@@ -145,8 +145,9 @@ public class FSDISOMsg extends ISOMsg implements Cloneable  {
         if (m instanceof FSDISOMsg) {
             fsd.merge (((FSDISOMsg)m).getFSDMsg());
         } else {
-            for (int i=0; i<=m.getMaxField(); i++) {
-                if (m.hasField(i))
+            for (Object o : m.getChildren().keySet()) {
+                int i = (Integer) o;
+                if (i >= 0 && m.hasField(i))
                     fsd.set (Integer.toString(i), m.getString(i));
             }
         }

@@ -57,6 +57,7 @@ public class XMLPackager extends DefaultHandler
                          implements ISOPackager, LogSource
 {
     private static final int MAX_ISOMSG_NESTING_DEPTH = 32;
+    private static final int MAX_FIELD_NUMBER = Short.MAX_VALUE;
     /** Logger used to emit pack/unpack events. */
     protected Logger logger = null;
     /** Logging realm associated with this packager. */
@@ -235,7 +236,7 @@ public class XMLPackager extends DefaultHandler
                 String id    = atts.getValue(ID_ATTR);
                 String value = atts.getValue(VALUE_ATTR);
                 String type  = atts.getValue(TYPE_ATTR);
-                if (id == null)
+                if (id == null || fieldNumber < 0)
                     throw new SAXException ("invalid field");
                 value = value == null ? "" : value;
 
@@ -421,11 +422,15 @@ public class XMLPackager extends DefaultHandler
     private int parseDecimalId(String id) throws SAXException {
         if (id == null)
             return -1;
+        int n;
         try {
-            return Integer.parseInt(id);
+            n = Integer.parseInt(id);
         } catch (NumberFormatException ex) {
             throw new SAXException("Invalid id " + id, ex);
         }
+        if (n > MAX_FIELD_NUMBER)
+            throw new SAXException("Invalid id " + id);
+        return n;
     }
 
     private int parseDecimalOrHexId(String id) throws SAXException {

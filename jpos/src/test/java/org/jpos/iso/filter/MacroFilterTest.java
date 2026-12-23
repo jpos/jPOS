@@ -28,6 +28,8 @@ import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.util.Collections;
+
 import org.jpos.core.Configuration;
 import org.jpos.core.SimpleConfiguration;
 import org.jpos.core.SubConfiguration;
@@ -65,7 +67,7 @@ public class MacroFilterTest {
         MacroFilter macroFilter = new MacroFilter();
         ISOChannel channel = new GZIPChannel(new X92GenericPackager());
         LogEvent evt = new LogEvent("testMacroFilterTag", "\u0000\u0000");
-        when(m.getMaxField()).thenReturn(0);
+        when(m.getChildren()).thenReturn(Collections.singletonMap(0, null));
         ISOMsg result = macroFilter.filter(channel, m, evt);
         assertSame(m, result, "result");
         verify(m).hasField(0);
@@ -94,7 +96,7 @@ public class MacroFilterTest {
         MacroFilter macroFilter = new MacroFilter();
         ISOChannel channel = new PADChannel(new GenericSubFieldPackager());
         LogEvent evt = new LogEvent();
-        when(m.getMaxField()).thenReturn(0);
+        when(m.getChildren()).thenReturn(Collections.singletonMap(0, null));
         when(m.hasField(0)).thenReturn(false);
 
         ISOMsg result = macroFilter.filter(channel, m, evt);
@@ -119,7 +121,7 @@ public class MacroFilterTest {
         LogEvent evt = new LogEvent();
         ISOChannel channel = new NACChannel();
 
-        when(m.getMaxField()).thenReturn(0);
+        when(m.getChildren()).thenReturn(Collections.singletonMap(0, null));
         when(m.hasField(0)).thenReturn(true);
         when(m.getValue(0)).thenReturn("N/A in Composite");
 
@@ -147,7 +149,7 @@ public class MacroFilterTest {
             if (isJavaVersionAtMost(JAVA_14)) {
                 assertNull(ex.getMessage(), "ex.getMessage()");
             } else {
-                assertEquals("Cannot invoke \"org.jpos.iso.ISOMsg.getMaxField()\" because \"m\" is null", ex.getMessage(), "ex.getMessage()");
+                assertEquals("Cannot invoke \"org.jpos.iso.ISOMsg.getChildren()\" because \"m\" is null", ex.getMessage(), "ex.getMessage()");
             }
             assertNull(macroFilter.cfg, "macroFilter.cfg");
             assertNull(macroFilter.seq, "macroFilter.seq");

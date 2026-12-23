@@ -87,10 +87,10 @@ public class MacroFilter implements ISOFilter, Configurable {
         return m;
     }
     private void applyProps (ISOMsg m) throws ISOException {
-        int maxField = m.getMaxField ();
-        for (int i=0; i<=maxField; i++) {
+        for (Object k : m.getChildren().keySet()) {
+            int i = (Integer) k;
             Object o = null;
-            if (m.hasField (i))
+            if (i >= 0 && m.hasField (i))
                 o = m.getValue (i);
             if (o instanceof String) {
                 String value = (String) o;

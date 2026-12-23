@@ -132,10 +132,11 @@ public class VErrorParser implements LogSource, Loggeable  {
             }
             /** recursively in childs **/
             Map fields = c.getChildren();
-            int max = c.getMaxField();
-            for (int i = 0; i <= max ; i++)
-                if ((c=(ISOComponent) fields.get (i)) != null )
+            for (Object o : fields.keySet()) {
+                int i = (Integer) o;
+                if (i >= 0 && (c=(ISOComponent) fields.get (o)) != null )
                     _getErr( c, list, id +  Integer.toString(i) + " " );
+            }
         }
     }
 

@@ -488,7 +488,10 @@ public class CheckFields implements TransactionParticipant, Configurable {
 
     private void assertNoExtraFields (ISOMsg m, Set validFields, Result rc) {
         StringBuilder sb = new StringBuilder();
-        for (int i=1; i<=m.getMaxField(); i++) { // we start at 1, MTI is always valid
+        for (Object o : m.getChildren().keySet()) {
+            int i = (Integer) o;
+            if (i < 1) // we start at 1, MTI is always valid
+                continue;
             String s = Integer.toString (i);
             if (m.hasField(i) && !validFields.contains (s)) {
                 if (sb.length() > 0)

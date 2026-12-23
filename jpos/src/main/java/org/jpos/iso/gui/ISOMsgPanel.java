@@ -77,9 +77,11 @@ public class ISOMsgPanel extends JPanel {
     }
     private void setValidFields() {
         validFields = new Vector();
-        for (int i=0; i<=m.getMaxField(); i++)
-            if (m.hasField(i))
+        for (Object o : m.getChildren().keySet()) {
+            int i = (Integer) o;
+            if (i >= 0 && m.hasField(i))
                 validFields.addElement(i);
+        }
     }
     private JComponent createISOMsgTable() {
         TableModel dataModel = new AbstractTableModel() {

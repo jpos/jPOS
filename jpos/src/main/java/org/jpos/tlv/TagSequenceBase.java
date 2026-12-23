@@ -27,6 +27,7 @@ import org.jpos.iso.ISOMsg;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 
 /**
@@ -119,6 +120,8 @@ public abstract class TagSequenceBase implements TagSequence {
     public synchronized void writeTo(ISOMsg isoMsg) throws ISOException {
         int maxField = isoMsg.getMaxField();
         List<TagValue> tagValueList = getOrderedList();
+        if (maxField > Integer.MAX_VALUE - tagValueList.size())
+            throw new ISOException("Invalid field number " + maxField);
         int fieldNumber = 0;
         for (TagValue tagValue : tagValueList) {
             Object value = tagValue.getValue();
@@ -147,9 +150,12 @@ public abstract class TagSequenceBase implements TagSequence {
 
     @Override
     public synchronized void readFrom(ISOMsg isoMsg) throws ISOException {
-        int maxField = isoMsg.getMaxField();
+        Set keys = isoMsg.getChildren().keySet();
         int minField = -1;
-        for (int i = 0; i <= maxField; i++) {
+        for (Object o : keys) {
+            int i = (Integer) o;
+            if (i < 0)
+                continue;
             ISOComponent child = isoMsg.getComponent(i);
             if (child instanceof ISOTaggedField) {
                 minField = i;
@@ -160,7 +166,10 @@ public abstract class TagSequenceBase implements TagSequence {
             //No TaggedFields to read
             return;
         }
-        for (int i = minField; i <= maxField; i++) {
+        for (Object o : keys) {
+            int i = (Integer) o;
+            if (i < minField)
+                continue;
             ISOComponent child = isoMsg.getComponent(i);
             if (child != null) {
                 if (child instanceof ISOTaggedField) {

@@ -248,7 +248,7 @@ public class BaseChannelTest {
             if (isJavaVersionAtMost(JAVA_14)) {
                 assertNull(ex.getMessage(), "ex.getMessage()");
             } else {
-                assertEquals("Cannot invoke \"org.jpos.iso.ISOMsg.getMaxField()\" because \"m\" is null", ex.getMessage(), "ex.getMessage()");
+                assertEquals("Cannot invoke \"org.jpos.iso.ISOMsg.getChildren()\" because \"m\" is null", ex.getMessage(), "ex.getMessage()");
             }
         }
     }

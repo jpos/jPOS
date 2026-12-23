@@ -129,8 +129,11 @@ public abstract class BERTLVPackager extends GenericPackager {
         try (ByteArrayOutputStream bout = new ByteArrayOutputStream(100)) {
             ISOComponent c;
             Map fields = m.getChildren();
-            for (int i = startIdx; i <= endIdx; i++) {
-                c = (ISOComponent) fields.get(i);
+            for (Object o : fields.keySet()) {
+                int i = (Integer) o;
+                if (i < startIdx || i > endIdx)
+                    continue;
+                c = (ISOComponent) fields.get(o);
                 if (c != null) {
                     try {
                         final byte[] b;
