@@ -65,6 +65,7 @@ public class XMLPackager extends DefaultHandler
     private XMLReader reader;
     private Stack stk;
     private final Map<ISOField, StringBuilder> fieldValues = new IdentityHashMap<>();
+    private final StringBuilder headerValue = new StringBuilder();
     private Lock parserLock = new ReentrantLock();
 
     /** XML element name used for ISO messages. */
@@ -291,6 +292,7 @@ public class XMLPackager extends DefaultHandler
             } else if (HEADER_TAG.equals (name)) {
                 BaseHeader bh = new BaseHeader();
                 bh.setAsciiEncoding (ASCII_ENCODING.equalsIgnoreCase(atts.getValue(ENCODING_ATTR)));
+                headerValue.setLength(0);
                 stk.push (bh);
             }
         } catch (ISOException e) {
@@ -306,13 +308,7 @@ public class XMLPackager extends DefaultHandler
                 value.append(ch, start, length);
         }
         else if (obj instanceof BaseHeader) {
-            BaseHeader bh = (BaseHeader) obj;
-            String s = new String(ch,start,length);
-            if (bh.isAsciiEncoding()) {
-                bh.unpack (s.getBytes());
-            } else {
-                bh.unpack (ISOUtil.hex2byte (s));
-            }
+            headerValue.append(ch, start, length); // may arrive in several chunks
         }
     }
 
@@ -339,6 +335,15 @@ public class XMLPackager extends DefaultHandler
             }
         } else if (HEADER_TAG.equals (name)) {
             BaseHeader h = (BaseHeader) stk.pop();
+            if (headerValue.length() > 0) {
+                String s = headerValue.toString();
+                headerValue.setLength(0);
+                if (h.isAsciiEncoding()) {
+                    h.unpack (s.getBytes());
+                } else {
+                    h.unpack (ISOUtil.hex2byte (s));
+                }
+            }
             ISOMsg m = (ISOMsg) stk.peek ();
             m.setHeader (h);
         }

@@ -121,6 +121,7 @@ public class FSDMsg implements Loggeable, Cloneable {
     private static final String EOM_SEPARATOR = "EOM";
     private static final int READ_BUFFER = 8192;
     private static final int MAX_MISSING_SCHEMAS = 1000;
+    private static final int MAX_SCHEMA_DEPTH = 256;
     private static final Set<String> MISSING_SCHEMAS = ConcurrentHashMap.newKeySet();
 
     Map<String,String> fields;
@@ -131,6 +132,7 @@ public class FSDMsg implements Loggeable, Cloneable {
     byte[] header;
     Charset charset;
     private int readCount;
+    private int schemaDepth;
 
     /**
      * Creates a FSDMsg with a specific base path for the message format schema.
@@ -470,8 +472,19 @@ public class FSDMsg implements Loggeable, Cloneable {
                 defaultKey += elem.getAttributeValue ("default-key");
             }
         }
-        if (keyOff.length() > 0)
-            pack (getSchema (getId (schema), keyOff, defaultKey), sb);
+        if (keyOff.length() > 0) {
+            enterSchema();
+            try {
+                pack (getSchema (getId (schema), keyOff, defaultKey), sb);
+            } finally {
+                schemaDepth--;
+            }
+        }
+    }
+    private void enterSchema() throws IOException {
+        if (schemaDepth >= MAX_SCHEMA_DEPTH)
+            throw new IOException ("Schema nesting exceeds maximum depth of " + MAX_SCHEMA_DEPTH);
+        schemaDepth++;
     }
 
     private Map loadProperties(Element elem) {
@@ -531,7 +544,12 @@ public class FSDMsg implements Loggeable, Cloneable {
                 );
         }
         if (keyOff.length() > 0) {
-            unpack(r, getSchema (getId (schema), keyOff, defaultKey));      // recursion
+            enterSchema();
+            try {
+                unpack(r, getSchema (getId (schema), keyOff, defaultKey));      // recursion
+            } finally {
+                schemaDepth--;
+            }
         }
     }
     private String getId (Element e) {

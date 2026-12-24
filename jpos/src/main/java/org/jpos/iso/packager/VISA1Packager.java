@@ -160,8 +160,8 @@ public class VISA1Packager
         if (buf.length() == 0)
             return null;
 
-        while (buf.length() > 6)
-            buf.deleteCharAt(0);
+        if (buf.length() > 6)
+            buf.delete(0, buf.length() - 6);
         while (buf.length() < 6)
             buf.insert(0, "0");
         
