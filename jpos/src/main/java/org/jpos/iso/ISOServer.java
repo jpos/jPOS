@@ -437,10 +437,12 @@ public class ISOServer extends Observable
                 checkPermission0 (socket, ev);
                 return true;
             } catch (ISOException e) {
-                int delay = 1000 + new Random().nextInt(4000);
+                // The delay holds a session permit, so it only applies while most of them are free.
+                int delay = permits.availablePermits() > permitsCount / 2 ? 1000 + new Random().nextInt(4000) : 0;
                 ev.addMessage(e.getMessage());
                 ev.addMessage("delay=" + delay);
-                ISOUtil.sleep(delay);
+                if (delay > 0)
+                    ISOUtil.sleep(delay);
             } finally {
                 Logger.log (ev);
             }
