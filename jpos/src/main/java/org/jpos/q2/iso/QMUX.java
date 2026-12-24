@@ -310,6 +310,8 @@ public class QMUX
         }
         boolean hasFields = false;
         String mti = m.getMTI();
+        if (mti.length() < 4)
+            mti = ISOUtil.zeropad(mti, 4); // same as mapMTI
         String mtiPrefix = mti.substring(0,2);
         String[] k = null;
         String pcode = m.hasField(3) ? sanitizePcode(m.getString(3)) : null;
@@ -324,7 +326,7 @@ public class QMUX
             if (v != null) {
                 if ("11".equals(f)) {
                     String vt = v.trim();
-                    int l = m.getMTI().charAt(0) == '2' ? 12 : 6;
+                    int l = mti.charAt(0) == '2' ? 12 : 6;
                     if (vt.length() < l)
                         v = ISOUtil.zeropad(vt, l);
                 }

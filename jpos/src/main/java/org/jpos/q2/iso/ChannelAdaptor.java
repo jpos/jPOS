@@ -432,8 +432,10 @@ public class ChannelAdaptor
                         disconnect ();
                     }
                     ISOUtil.sleep (1000); // slow down on errors
-                } catch (Exception e) {
+                } catch (Throwable e) {
                     // getLog().warn ("channel-sender-"+in, e.getMessage ());
+                    if (e instanceof Error)
+                        getLog().error ("channel-sender-"+in, e);
                     disconnect ();
                     ISOUtil.sleep (1000);
                 }
@@ -500,7 +502,9 @@ public class ChannelAdaptor
                         sp.push (in, hashCode()); // wake-up Sender
                         ISOUtil.sleep(1000);
                     }
-                } catch (Exception e) {
+                } catch (Throwable e) {
+                    if (e instanceof Error)
+                        getLog().error ("channel-receiver-"+out, e);
                     if (running()) {
                         // getLog().warn ("channel-receiver-"+out, e);
                         sp.out (reconnect, Boolean.TRUE, delay);

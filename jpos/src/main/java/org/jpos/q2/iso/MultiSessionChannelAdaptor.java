@@ -104,7 +104,7 @@ public class MultiSessionChannelAdaptor
                         disconnect (channel);
                     }
                     ISOUtil.sleep (1000); // slow down on errors
-                } catch (Exception e) {
+                } catch (Throwable e) {
                     getLog().warn ("channel-sender-"+in, e.getMessage ());
                     disconnect (channel);
                     ISOUtil.sleep (1000);
@@ -154,7 +154,7 @@ public class MultiSessionChannelAdaptor
                         }
                         ISOUtil.sleep(1000);
                     }
-                } catch (Exception e) {
+                } catch (Throwable e) {
                     if (running()) {
                         getLog().warn("channel-receiver-" + out, e);
                         disconnect (channel);
