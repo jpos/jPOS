@@ -247,15 +247,15 @@ public class CMFChannel extends BaseChannel {
     }
 
     /**
-     * Returns the maximum packet length supported by this channel.
+     * Returns the maximum packet length accepted by this channel.
      *
-     * CMF framing uses a 3-byte unsigned length prefix (24-bit). Therefore, the maximum
-     * representable non-zero payload length is {@code 0xFFFFFF} (16,777,215 bytes).
+     * The configured {@code max-packet-length} applies. CMF framing uses a 3-byte unsigned
+     * length prefix (24-bit), so it is capped at {@code 0xFFFFFF} (16,777,215 bytes).
      *
      * @return the maximum packet length, in bytes.
      */
     @Override
     public int getMaxPacketLength() {
-        return MAX_PACKET_LENGTH;
+        return Math.min(super.getMaxPacketLength(), MAX_PACKET_LENGTH);
     }
 }

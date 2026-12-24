@@ -92,7 +92,10 @@ public class NACChannel extends BaseChannel {
     protected int getMessageLength() throws IOException, ISOException {
         byte[] b = new byte[2];
         serverIn.readFully(b,0,2);
-        return (((int)b[0] &0xFF) << 8 | (int)b[1] &0xFF) - lenlen;
+        int l = ((int)b[0] &0xFF) << 8 | (int)b[1] &0xFF;
+        if (l < lenlen)
+            throw new ISOException("Invalid message length " + l);
+        return l - lenlen;
     }
     protected void sendMessageHeader(ISOMsg m, int len) throws IOException { 
         byte[] h = m.getHeader();

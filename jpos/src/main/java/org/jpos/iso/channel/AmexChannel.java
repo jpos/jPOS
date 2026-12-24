@@ -109,6 +109,8 @@ public class AmexChannel extends BaseChannel {
             }
         }
         // Message length includes length itself, so adjust the message total down by 2
+        if (l < 2)
+            throw new ISOException("Invalid message length " + l);
         l = l - 2;
 
         return l;

@@ -42,7 +42,7 @@ public class LogChannel extends BaseChannel {
     BufferedReader reader = null;
     int timestampField=0;
     int realmField=0;
-    private static Pattern logPattern = Pattern.compile("<log realm=\"(\\.|[^\"]*)\"\\sat=\"((\\.|[^\"])*)\"");
+    private static Pattern logPattern = Pattern.compile("<log realm=\"([^\"]*)\"\\sat=\"([^\"]*)\"");
     /**
      * Public constructor (used by Class.forName("...").newInstance())
      */
