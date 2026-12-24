@@ -36,6 +36,7 @@ import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 import org.jdom2.Element;
 import org.jdom2.JDOMException;
@@ -119,6 +120,8 @@ public class FSDMsg implements Loggeable, Cloneable {
     private static final Set<String> DUMMY_SEPARATORS = new HashSet<>(Arrays.asList("DS", "EOM"));
     private static final String EOM_SEPARATOR = "EOM";
     private static final int READ_BUFFER = 8192;
+    private static final int MAX_MISSING_SCHEMAS = 1000;
+    private static final Set<String> MISSING_SCHEMAS = ConcurrentHashMap.newKeySet();
 
     Map<String,String> fields;
     Map<String, Character> separators;
@@ -813,14 +816,26 @@ public class FSDMsg implements Loggeable, Cloneable {
         Space sp = SpaceFactory.getSpace();
         Element schema = (Element) sp.rdp (uri);
         if (schema == null) {
-            schema = loadSchema(uri, defSuffix == null);
-            if (schema == null && defSuffix != null) {
+            boolean missing = defSuffix != null && MISSING_SCHEMAS.contains(uri);
+            if (!missing)
+                schema = loadSchema(uri, defSuffix == null);
+            if (schema != null) {
+                sp.out (uri, schema);
+            } else if (defSuffix != null) {
+                // the suffix may come from message content, so the default schema
+                // is cached under its own name and not once per missing suffix
+                if (!missing && MISSING_SCHEMAS.size() < MAX_MISSING_SCHEMAS)
+                    MISSING_SCHEMAS.add(uri);
                 sb = new StringBuilder (prefix);
                 sb.append (defSuffix);
                 sb.append (".xml");
-                schema = loadSchema(sb.toString(), true);
+                String defUri = sb.toString();
+                schema = (Element) sp.rdp (defUri);
+                if (schema == null) {
+                    schema = loadSchema(defUri, true);
+                    sp.out (defUri, schema);
+                }
             }
-            sp.out (uri, schema);
         }
         return schema;
     }
