@@ -173,6 +173,19 @@ All sessions count against +maxSessions+, including idle ones, and when the limi
 is reached the server stops accepting new connections until a session ends. The
 channel +timeout+ applies to each read, not to a whole message or session.
 
+By default, nothing prevents a single remote address from using every session.
+The optional +max-sessions-per-host+ property limits the number of simultaneous
+sessions per remote address; additional connections from that address are closed
+on accept and do not use a session:
+
+[source,xml]
+------------
+  <property name="max-sessions-per-host" value="10" />
+------------
+
+Leave it unset (the default, no limit) when legitimate peers share an
+address, e.g. behind a NAT or a load balancer.
+
 When an +out+ queue is used, messages are placed there without an expiration
 and without a limit on the size of the queue. Two optional elements change that:
 

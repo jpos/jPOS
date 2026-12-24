@@ -109,6 +109,9 @@ public class ISOServer extends Observable
     private ExecutorService executor;
     private Semaphore permits;
     private int permitsCount = DEFAULT_MAX_SESSIONS;
+    private int maxSessionsPerHost;
+    private final Map<String,Integer> sessionsPerHost = new java.util.concurrent.ConcurrentHashMap<>();
+    private volatile long lastHostLimitWarning;
     private static final long SMALL_RELAX = 250;
     private static final long LONG_RELAX = 5000;
     private static final long SHUTDOWN_WAIT = 15000;
@@ -118,7 +121,7 @@ public class ISOServer extends Observable
     * Constructs an ISOServer on the given port.
     * @param port port to listen
     * @param clientSide client side ISOChannel, used as a "clonable template" to accept new connections
-    * @param maxSessions maximum number of concurrent sessions (0 = unlimited)
+    * @param maxSessions maximum number of concurrent sessions (0 or less = {@link #DEFAULT_MAX_SESSIONS})
     */
     public ISOServer(int port, ServerChannel clientSide, int maxSessions) {
         super();
@@ -145,6 +148,7 @@ public class ISOServer extends Observable
         this.cfg = cfg;
         configureConnectionPerms();
         backlog = cfg.getInt ("backlog", 5);
+        maxSessionsPerHost = cfg.getInt ("max-sessions-per-host", 0);
         ignoreISOExceptions = cfg.getBoolean("ignore-iso-exceptions");
         String ip = cfg.get ("bind-address", null);
         if (ip != null) {
@@ -550,6 +554,13 @@ public class ISOServer extends Observable
                         if (connectionCount.getAndIncrement() % 100 == 0) {
                             purgeChannels ();
                         }
+                        final String host = acquireHost(channel);
+                        if (host == null) {
+                            try {
+                                channel.disconnect();
+                            } catch (IOException ignored) { }
+                            continue;
+                        }
                         // Acquired before handing off, so the next pass sees exhausted permits
                         // and stops listening.
                         permits.acquireUninterruptibly();
@@ -559,10 +570,12 @@ public class ISOServer extends Observable
                                     createSession(channel).run();
                                 } finally {
                                     permits.release();
+                                    releaseHost(host);
                                 }
                               });
                         } catch (Throwable t) {
                             permits.release();
+                            releaseHost(host);
                             try {
                                 channel.disconnect();
                             } catch (IOException e) {
@@ -606,6 +619,36 @@ public class ISOServer extends Observable
         }
     } // ISOServer's run()
     //-------------------------------------------------------------------------------
+
+    /**
+     * Counts a new session against its remote address when {@code max-sessions-per-host} is set.
+     * @return the key to hand to {@link #releaseHost(String)} (empty if not counted),
+     *         or null if the address already holds the maximum number of sessions
+     */
+    private String acquireHost (ServerChannel channel) {
+        if (maxSessionsPerHost <= 0 || !(channel instanceof BaseChannel bc) || bc.getSocket() == null)
+            return "";
+        String host = bc.getSocket().getInetAddress().getHostAddress();
+        boolean[] accepted = new boolean[1];
+        sessionsPerHost.compute(host, (k, n) -> {
+            int current = n == null ? 0 : n;
+            accepted[0] = current < maxSessionsPerHost;
+            return accepted[0] ? Integer.valueOf(current + 1) : n;
+        });
+        if (accepted[0])
+            return host;
+        long now = System.currentTimeMillis();
+        if (now - lastHostLimitWarning >= 1000L) { // an eager peer must not flood the log
+            lastHostLimitWarning = now;
+            log (new Warning("max-sessions-per-host (" + maxSessionsPerHost + ") reached for " + host));
+        }
+        return null;
+    }
+
+    private void releaseHost (String host) {
+        if (host != null && !host.isEmpty())
+            sessionsPerHost.computeIfPresent(host, (k, n) -> n > 1 ? Integer.valueOf(n - 1) : null);
+    }
 
     private void relax() {
         LockSupport.parkNanos(Duration.ofMillis(LONG_RELAX).toNanos());
