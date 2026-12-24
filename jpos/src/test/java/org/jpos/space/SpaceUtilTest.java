@@ -123,4 +123,39 @@ public class SpaceUtilTest {
             }
         }
     }
+
+    @Test
+    public void testAwaitCapacityWithoutLimit() {
+        Space sp = new TSpace();
+        sp.out("q", "a");
+        assertTrue(SpaceUtil.awaitCapacity(sp, "q", 0, 100L, null), "no limit");
+        assertTrue(SpaceUtil.awaitCapacity(sp, "q", 2, 100L, null), "below limit");
+    }
+
+    @Test
+    public void testAwaitCapacityGivesUpWhenFull() {
+        Space sp = new TSpace();
+        sp.out("q", "a");
+        sp.out("q", "b");
+        long start = System.currentTimeMillis();
+        assertFalse(SpaceUtil.awaitCapacity(sp, "q", 2, 200L, null), "still full");
+        assertTrue(System.currentTimeMillis() - start >= 150L, "waited for maxWait");
+        assertFalse(SpaceUtil.awaitCapacity(sp, "q", 2, 0L, () -> false), "caller stopped waiting");
+    }
+
+    @Test
+    public void testAwaitCapacityReturnsWhenRoomIsMade() throws Throwable {
+        Space sp = new TSpace();
+        sp.out("q", "a");
+        sp.out("q", "b");
+        Thread consumer = new Thread(() -> {
+            try {
+                Thread.sleep(200L);
+            } catch (InterruptedException ignored) { }
+            sp.inp("q");
+        });
+        consumer.start();
+        assertTrue(SpaceUtil.awaitCapacity(sp, "q", 2, 5000L, null), "room made by consumer");
+        consumer.join();
+    }
 }

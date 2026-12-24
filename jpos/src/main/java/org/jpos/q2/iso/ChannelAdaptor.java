@@ -76,6 +76,7 @@ public class ChannelAdaptor
     int rx, tx, connects;
     long lastTxn = 0L;
     long timeout = 0L;
+    int maxQueueSize = 0;
     boolean waitForWorkersOnStop;
     private Thread receiver;
     private Thread sender;
@@ -383,6 +384,8 @@ public class ChannelAdaptor
         ignoreISOExceptions = "yes".equalsIgnoreCase (Environment.get(persist.getChildTextTrim ("ignore-iso-exceptions")));
         String t = Environment.get(persist.getChildTextTrim("timeout"));
         timeout = t != null && t.length() > 0 ? Long.parseLong(t) : 0L;
+        String mqs = Environment.get(persist.getChildTextTrim("max-queue-size"));
+        maxQueueSize = mqs != null && mqs.length() > 0 ? Integer.parseInt(mqs) : 0;
         ready   = getName() + ".ready";
         reconnect = getName() + ".reconnect";
         waitForWorkersOnStop = "yes".equalsIgnoreCase(Environment.get(persist.getChildTextTrim ("wait-for-workers-on-stop")));
@@ -478,10 +481,7 @@ public class ChannelAdaptor
                     ISOMsg m = channel.receive ();
                     rx++;
                     lastTxn = System.currentTimeMillis();
-                    if (timeout > 0)
-                        sp.out (out, m, timeout);
-                    else
-                        sp.out (out, m);
+                    deliver (m);
                 } catch (ISOFilter.VetoException e) {
                     // getLog().warn ("channel-receiver-"+out+"-veto-exception", e.getMessage());
                 } catch (ISOException e) {
@@ -516,6 +516,22 @@ public class ChannelAdaptor
             }
             disconnect();
         }
+    }
+    /**
+     * Places a received message in the {@code out} queue.
+     * If {@code max-queue-size} is set and the queue is full, the calling receiver
+     * waits (so it stops reading from its peer) for up to {@code timeout}, then drops the message.
+     * @param m the received message
+     */
+    protected void deliver (ISOMsg m) {
+        if (!SpaceUtil.awaitCapacity (sp, out, maxQueueSize, timeout, this::running)) {
+            getLog().warn ("channel-receiver-"+out, "queue is full (max-queue-size=" + maxQueueSize + "), message dropped");
+            return;
+        }
+        if (timeout > 0)
+            sp.out (out, m, timeout);
+        else
+            sp.out (out, m);
     }
     /**
      * Waits until the reconnect token clears, then attempts to reconnect.

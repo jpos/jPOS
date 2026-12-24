@@ -35,6 +35,7 @@ import org.jpos.space.LocalSpace;
 import org.jpos.space.Space;
 import org.jpos.space.SpaceFactory;
 import org.jpos.space.SpaceListener;
+import org.jpos.space.SpaceUtil;
 import org.jpos.util.LogSource;
 import org.jpos.util.NameRegistrar;
 import org.jpos.util.Realm;
@@ -63,6 +64,8 @@ public class QServer
     protected LocalSpace sp;
     private String inQueue;
     private String outQueue;
+    private long outTimeout;
+    private int maxQueueSize;
     private String sendMethod;
     AtomicInteger msgn = new AtomicInteger();
 
@@ -147,6 +150,10 @@ public class QServer
     private void initOut() {
         Element persist = getPersist();
         outQueue = Environment.get(persist.getChildTextTrim("out"));
+        String t = Environment.get(persist.getChildTextTrim("timeout"));
+        outTimeout = t != null && t.length() > 0 ? Long.parseLong(t) : 0L;
+        String mqs = Environment.get(persist.getChildTextTrim("max-queue-size"));
+        maxQueueSize = mqs != null && mqs.length() > 0 ? Integer.parseInt(mqs) : 0;
         if (outQueue != null) {
             /*
              * We have an 'out' queue to send any messages to that are received
@@ -388,7 +395,15 @@ public class QServer
      */
     @Override
     public boolean process(ISOSource source, ISOMsg m) {
-        sp.out(outQueue, m);
+        // While the queue is full this session does not go back to read from its peer.
+        if (!SpaceUtil.awaitCapacity(sp, outQueue, maxQueueSize, outTimeout, () -> running() && source.isConnected())) {
+            getLog().warn("queue '" + outQueue + "' is full (max-queue-size=" + maxQueueSize + "), message dropped");
+            return true;
+        }
+        if (outTimeout > 0)
+            sp.out(outQueue, m, outTimeout);
+        else
+            sp.out(outQueue, m);
         return true;
     }
 

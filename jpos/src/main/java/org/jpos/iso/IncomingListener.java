@@ -28,6 +28,7 @@ import org.jpos.core.ConfigurationException;
 import org.jpos.transaction.Context;
 import org.jpos.space.Space;
 import org.jpos.space.SpaceFactory;
+import org.jpos.space.SpaceUtil;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.Map;
@@ -42,6 +43,7 @@ public class IncomingListener extends Log implements ISORequestListener, Configu
     /** Default constructor; no instance state to initialise. */
     public IncomingListener() {}
     long timeout;
+    private int maxQueueSize;
     private Space<String,Context> sp;
     private String queue;
     private String source;
@@ -55,6 +57,7 @@ public class IncomingListener extends Log implements ISORequestListener, Configu
         throws ConfigurationException
     {
         timeout  = cfg.getLong ("timeout", 15000L);
+        maxQueueSize = cfg.getInt ("max-queue-size", 0);
         sp = (Space<String,Context>) SpaceFactory.getSpace (cfg.get ("space"));
         queue = cfg.get ("queue", null);
         if (queue == null)
@@ -72,6 +75,11 @@ public class IncomingListener extends Log implements ISORequestListener, Configu
             additionalContextEntries = m;
     }
     public boolean process (ISOSource src, ISOMsg m) {
+        // While the queue is full this thread does not go back to read from its peer.
+        if (!SpaceUtil.awaitCapacity (sp, queue, maxQueueSize, timeout, src::isConnected)) {
+            warn ("queue '" + queue + "' is full (max-queue-size=" + maxQueueSize + "), message dropped");
+            return true;
+        }
         final Context ctx  = new Context ();
         if (remote)
             src = new SpaceSource((LocalSpace)sp, src, timeout);

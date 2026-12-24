@@ -167,3 +167,26 @@ while very handy, should not to be used as a replacement
 for proper firewall rules.
 =========
 
+=== Limiting sessions and queues
+
+All sessions count against +maxSessions+, including idle ones, and when the limit
+is reached the server stops accepting new connections until a session ends. The
+channel +timeout+ applies to each read, not to a whole message or session.
+
+When an +out+ queue is used, messages are placed there without an expiration
+and without a limit on the size of the queue. Two optional elements change that:
+
+[source,xml]
+------------
+  <out>your-server-send</out>
+  <timeout>60000</timeout>               <1>
+  <max-queue-size>1000</max-queue-size>  <2>
+------------
+<1> Messages not taken from the +out+ queue within this time (in millis)
+    expire. Default is 0 (no expiration).
+<2> Maximum number of entries in the +out+ queue. While the queue is full,
+    the session that received a message waits before queuing it, so it stops
+    reading from its peer. If the queue is still full after +timeout+ (or, with
+    no +timeout+, when the peer disconnects or the server stops) the message is
+    dropped and a warning is logged. Default is 0 (no limit).
+

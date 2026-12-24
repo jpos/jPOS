@@ -18,6 +18,8 @@
 
 package org.jpos.iso;
 
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import org.jpos.space.LocalSpace;
 import org.jpos.core.SimpleConfiguration;
 import org.jpos.iso.channel.LoopbackChannel;
 import org.jpos.space.Space;
@@ -52,5 +54,32 @@ public class IncomingListenerTest {
         assertNotNull(ctx, "context queued");
         assertEquals(m.getTraceId(), ctx.get(ContextConstants.TRACE_ID.toString()));
         assertEquals(m.naturalTraceId(), ctx.get(ContextConstants.TRACE_ID.toString()));
+    }
+
+    @Test
+    void fullQueueHoldsBackAndThenDrops() throws Exception {
+        String queue = "incoming-listener-max-queue-size-test";
+        IncomingListener listener = new IncomingListener();
+        SimpleConfiguration cfg = new SimpleConfiguration();
+        cfg.put("space", "tspace:default");
+        cfg.put("queue", queue);
+        cfg.put("timeout", "300");
+        cfg.put("max-queue-size", "2");
+        listener.setConfiguration(cfg);
+        LoopbackChannel src = new LoopbackChannel();
+
+        LocalSpace<String, Context> sp = (LocalSpace<String, Context>) SpaceFactory.getSpace("tspace:default");
+        listener.process(src, new ISOMsg("0200"));
+        listener.process(src, new ISOMsg("0200"));
+        assertEquals(2, sp.size(queue), "queued up to the limit");
+
+        long start = System.currentTimeMillis();
+        listener.process(src, new ISOMsg("0200"));
+        assertTrue(System.currentTimeMillis() - start >= 250L, "held back while the queue was full");
+        assertTrue(sp.size(queue) <= 2, "queue did not grow past the limit");
+
+        while (sp.inp(queue) != null) { }
+        listener.process(src, new ISOMsg("0200"));
+        assertNotNull(sp.inp(queue), "queued again once there is room");
     }
 }

@@ -18,6 +18,8 @@
 
 package org.jpos.q2.iso;
 
+import org.jpos.space.TSpace;
+import org.jpos.space.LocalSpace;
 import static org.hamcrest.CoreMatchers.is;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.junit.jupiter.api.Assertions.*;
@@ -386,5 +388,22 @@ public class ChannelAdaptorTest {
         public boolean catchesVictim() throws InterruptedException {
             return trappedSignal.tryAcquire(1, TimeUnit.SECONDS);
         }
+    }
+
+    @Test
+    public void deliverDoesNotGrowAFullQueue() throws Exception {
+        channelAdaptor = new ChannelAdaptor();
+        LocalSpace sp = new TSpace();
+        channelAdaptor.sp = sp;
+        channelAdaptor.out = OUT_SPACE_KEY;
+        channelAdaptor.maxQueueSize = 2;
+        channelAdaptor.deliver(new ISOMsg("0800"));
+        channelAdaptor.deliver(new ISOMsg("0800"));
+        channelAdaptor.deliver(new ISOMsg("0800")); // adaptor not running: dropped without waiting
+        assertEquals(2, sp.size(OUT_SPACE_KEY));
+
+        channelAdaptor.maxQueueSize = 0;
+        channelAdaptor.deliver(new ISOMsg("0800"));
+        assertEquals(3, sp.size(OUT_SPACE_KEY));
     }
 }

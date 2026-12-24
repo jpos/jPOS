@@ -19,6 +19,7 @@ It honors the following configuration properties:
 |request   | Places `ISOMsg`              | `REQUEST` 
 |timestamp | Context creation timestamp   | `TIMESTAMP`
 |space     | Spaces to use when queuing transaction | "" (default space)
+|max-queue-size | Maximum number of entries in the queue. When the queue is full, the listener waits (up to `timeout`) before it queues the message, so its session stops reading from the peer. If the queue is still full, the message is dropped and a warning is logged. Applies to local spaces only. | 0 (no limit)
 |========================================================================
 
 In addition to the previous configuration properties, `IncomingListener` places

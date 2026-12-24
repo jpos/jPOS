@@ -20,6 +20,8 @@ package org.jpos.space;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.locks.LockSupport;
+import java.util.function.BooleanSupplier;
 
 /**
  * Space related helper methods
@@ -31,6 +33,7 @@ import java.util.List;
 
 @SuppressWarnings("unchecked")
 public class SpaceUtil {
+    private static final long CAPACITY_POLL_NANOS = 50_000_000L;
     /** Default constructor; no instance state to initialise. */
     public SpaceUtil() {}
     /**
@@ -121,6 +124,33 @@ public class SpaceUtil {
             }
         }
         return false;
+    }
+    /**
+     * Waits until the queue at {@code key} holds fewer than {@code maxSize} entries, so that
+     * a producer can hold back instead of growing a queue its consumer is not draining.
+     *
+     * @param sp the Space
+     * @param key the queue's key
+     * @param maxSize maximum number of entries; zero or less means no limit
+     * @param maxWait maximum wait in millis; zero or less means no deadline
+     * @param keepWaiting checked while waiting; the wait ends when it returns false (may be null)
+     * @return true if there is room; false if the queue is still full when the wait ends.
+     *         Always true when there is no limit or the space is not a {@link LocalSpace}.
+     */
+    public static boolean awaitCapacity (Space sp, Object key, int maxSize, long maxWait, BooleanSupplier keepWaiting) {
+        if (maxSize <= 0 || !(sp instanceof LocalSpace ls))
+            return true;
+        long start = System.nanoTime();
+        while (ls.size(key) >= maxSize) {
+            if (keepWaiting != null && !keepWaiting.getAsBoolean())
+                return false;
+            if (maxWait > 0 && (System.nanoTime() - start) / 1_000_000L >= maxWait)
+                return false;
+            LockSupport.parkNanos(CAPACITY_POLL_NANOS);
+            if (Thread.currentThread().isInterrupted())
+                return false;
+        }
+        return true;
     }
     /**
      * Blocks until the slot at {@code key} is empty, then writes {@code value} with the given lifespan.

@@ -166,6 +166,29 @@ specific to the channel, so they go inside the 'channel' element, not
 the outer 'channel-adaptor' element.
 =====
 
+=== Limiting the receive queue
+
+Messages received from the remote endpoint are placed in the +out+ queue
+without an expiration and without a limit on the size of the queue. If
+whatever reads that queue (usually a +QMUX+) can stall while the remote
+endpoint keeps sending, two optional elements of the +channel-adaptor+
+keep the queue bounded:
+
+[source,xml]
+------------
+ <out>your-channel-receive</out>
+ <timeout>60000</timeout>               <1>
+ <max-queue-size>1000</max-queue-size>  <2>
+------------
+<1> Messages not taken from the +out+ queue within this time (in millis)
+    expire. Default is 0 (no expiration). Not to be confused with the
+    channel-level +timeout+ property described below.
+<2> Maximum number of entries in the +out+ queue. While the queue is full,
+    the receiver waits before queuing the message, so it stops reading from
+    the remote endpoint. If the queue is still full after +timeout+ (or, with
+    no +timeout+, when the adaptor stops) the message is dropped and a
+    warning is logged. Default is 0 (no limit).
+
 === Channel timeout, keep-alive, connect-timeout
 
 We strongly recommend that you add a channel-level timeout (expressed in 

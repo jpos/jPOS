@@ -142,10 +142,7 @@ public class MultiSessionChannelAdaptor
                     ISOMsg m = channel.receive ();
                     rx++;
                     lastTxn = System.currentTimeMillis();
-                    if (timeout > 0)
-                        sp.out (out, m, timeout);
-                    else
-                        sp.out (out, m);
+                    deliver (m);
                 } catch (ISOException e) {
                     if (running()) {
                         getLog().warn ("channel-receiver-"+out, e);
