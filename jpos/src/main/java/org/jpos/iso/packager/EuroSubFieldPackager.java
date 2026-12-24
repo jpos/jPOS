@@ -112,7 +112,8 @@ public class EuroSubFieldPackager extends ISOBasePackager
         while (consumed < b.length) {
             //If this is first iteration and there is a packager for SE 0 then i=0, i.e. use field packager for SE 0
             //Else determine current tag
-            int i = c == null && fld[0] != null ? 0 : tagPrefixer.decodeLength(b, consumed);
+            boolean first = c == null;
+            int i = first && fld[0] != null ? 0 : tagPrefixer.decodeLength(b, consumed);
 
             if (i >= fld.length || fld[i] == null)
                 throw new ISOException("Unsupported sub-field " + i + " unpacking field " + m.getKey());
@@ -121,7 +122,7 @@ public class EuroSubFieldPackager extends ISOBasePackager
             int unpacked = fld[i].unpack (c, b, consumed);
             int remaining = b.length - consumed;
             if (unpacked < 0 || unpacked > remaining ||
-                (unpacked == 0 && (i != 0 || c.getValue() != null)))
+                (unpacked == 0 && (!first || i != 0 || c.getValue() != null)))
                 throw new ISOException(
                     "Invalid consumed length " + unpacked + " for sub-field " + i +
                     " with " + remaining + " bytes remaining"

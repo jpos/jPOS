@@ -264,7 +264,7 @@ public abstract class BERTLVPackager extends GenericPackager {
                 throw new ISOException("Can't call packager on non Composite");
             if (b.length == 0)
                 return 0; // nothing to do
-            if (logger != null) // save a few CPU cycle if no logger available
+            if (logger != null && previousDepth == null) // nested values are part of the outer dump
                 evt.addMessage(ISOUtil.hexString(b));
 
             int tlvDataLength = b.length;
@@ -337,11 +337,11 @@ public abstract class BERTLVPackager extends GenericPackager {
             evt.addMessage(e);
             throw new ISOException(e);
         } finally {
-            if (previousDepth == null)
+            if (previousDepth == null) {
                 unpackDepth.remove();
-            else
+                Logger.log(evt); // once per message, not once per nesting level
+            } else
                 unpackDepth.set(previousDepth);
-            Logger.log(evt);
         }
     }
 
