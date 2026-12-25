@@ -83,6 +83,16 @@ available to the JVM will be enabled, something you probably don't want.
 
 [TIP]
 ====
+The key store is taken from the `keystore` property (default `.keystore` in the
+user's home directory) and its password from `storepassword`, or from the
+`jpos.ssl.storepass` system property.  There is no default password: if neither
+is set, the socket factory fails with an error.  The private key password comes
+from `keypassword` or the `jpos.ssl.keypass` system property, and defaults to
+the key store password.
+====
+
+[TIP]
+====
 An outbound channel validates both the server certificate chain, against the
 configured key store, and its DNS identity.  This is controlled by the
 `serverauth` property, which defaults to `true`; setting it to `false` accepts

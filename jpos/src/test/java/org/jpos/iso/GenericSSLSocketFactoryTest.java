@@ -289,4 +289,23 @@ public class GenericSSLSocketFactoryTest {
             assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS));
         }
     }
+
+    @Test
+    void keyStorePasswordMustBeConfigured() throws Exception {
+        SimpleConfiguration cfg = new SimpleConfiguration();
+        cfg.put("keystore", keyStore.toString());
+        GenericSSLSocketFactory factory = factory(cfg);
+        ISOException e = assertThrows(ISOException.class, () -> factory.createServerSocket(0));
+        assertTrue(e.getMessage().contains("storepassword"), e.getMessage());
+    }
+
+    @Test
+    void keyPasswordDefaultsToKeyStorePassword() throws Exception {
+        SimpleConfiguration cfg = new SimpleConfiguration();
+        cfg.put("keystore", keyStore.toString());
+        cfg.put("storepassword", PASS);
+        try (ServerSocket listener = factory(cfg).createServerSocket(0)) {
+            assertTrue(listener.isBound());
+        }
+    }
 }

@@ -170,6 +170,11 @@ public class GenericSSLSocketFactory
     private SSLContext getSSLContext() throws ISOException {
         if(password==null)  password=getPassword();
         if(keyPassword ==null)  keyPassword=getKeyPassword();
+        if (password == null)
+            throw new ISOException(
+                "Key store password not configured, set 'storepassword' or the jpos.ssl.storepass system property");
+        if (keyPassword == null)
+            keyPassword = password;
         if(keyStore==null || keyStore.length()==0) {
             keyStore=System.getProperty("user.home")+File.separator+".keystore";
         }
@@ -300,10 +305,10 @@ public class GenericSSLSocketFactory
      * Subclasses are expected to override this to source the password
      * from a secret manager rather than a system property.
      *
-     * @return key store password
+     * @return key store password, or {@code null} if none is available
      */
     protected String getPassword() {
-        return System.getProperty("jpos.ssl.storepass", "password");
+        return System.getProperty("jpos.ssl.storepass");
     }
 
     /**
@@ -311,10 +316,10 @@ public class GenericSSLSocketFactory
      * Subclasses are expected to override this to source the password
      * from a secret manager rather than a system property.
      *
-     * @return private-key entry password
+     * @return private-key entry password, or {@code null} to use the key store password
      */
     protected String getKeyPassword() {
-        return System.getProperty("jpos.ssl.keypass", "password");
+        return System.getProperty("jpos.ssl.keypass");
     }
 
     /**
