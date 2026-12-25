@@ -233,4 +233,60 @@ public class GenericSSLSocketFactoryTest {
             assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS));
         }
     }
+
+    /**
+     * Server certificates are validated unless {@code serverauth} is turned off, and
+     * {@code clientauth} validates client certificates whatever {@code serverauth} says.
+     * {@code trustedPeer} selects whether both sides share a key store or use unrelated ones.
+     */
+    @ParameterizedTest
+    @CsvSource({
+            // serverClientAuth, clientServerAuth, trustedPeer, connects
+            "false,            ,      true,  true",
+            "false,            ,      false, false",
+            "false,            false, false, true",
+            "true,             false, true,  true",
+            "true,             false, false, false"
+    })
+    void peerCertificatesAreValidated(boolean serverClientAuth, String clientServerAuth,
+                                      boolean trustedPeer, boolean connects) throws Exception {
+        SimpleConfiguration serverCfg = configuration();
+        serverCfg.put("serverauth", "false");
+        serverCfg.put("clientauth", Boolean.toString(serverClientAuth));
+        SimpleConfiguration clientCfg = configuration();
+        if (!trustedPeer)
+            clientCfg.put("keystore", sanKeyStore.toString());
+        if (clientServerAuth != null)
+            clientCfg.put("serverauth", clientServerAuth);
+        GenericSSLSocketFactory clientFactory = factory(clientCfg);
+        var executor = Executors.newSingleThreadExecutor();
+        try (SSLServerSocket listener = (SSLServerSocket) factory(serverCfg).createServerSocket(0)) {
+            listener.setSoTimeout(5000);
+            var server = executor.submit(() -> {
+                try (SSLSocket peer = (SSLSocket) listener.accept()) {
+                    peer.setSoTimeout(5000);
+                    peer.startHandshake();
+                    assertEquals(42, peer.getInputStream().read());
+                    peer.getOutputStream().write(43);
+                } catch (IOException e) {
+                    if (connects) throw e;   // a rejected peer is expected to break the server side
+                }
+                return null;
+            });
+            boolean connected;
+            try (SSLSocket client = (SSLSocket) clientFactory.createSocket("localhost", listener.getLocalPort())) {
+                client.setSoTimeout(5000);
+                client.startHandshake();
+                client.getOutputStream().write(42);
+                connected = client.getInputStream().read() == 43;
+            } catch (IOException e) {
+                connected = false;
+            }
+            assertEquals(connects, connected);
+            server.get(10, TimeUnit.SECONDS);
+        } finally {
+            executor.shutdownNow();
+            assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS));
+        }
+    }
 }

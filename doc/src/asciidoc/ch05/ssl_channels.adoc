@@ -83,8 +83,10 @@ available to the JVM will be enabled, something you probably don't want.
 
 [TIP]
 ====
-Set `serverauth` to `true` on an outbound channel to validate both the server
-certificate chain and its DNS identity.  jPOS uses JSSE HTTPS endpoint
+An outbound channel validates both the server certificate chain, against the
+configured key store, and its DNS identity.  This is controlled by the
+`serverauth` property, which defaults to `true`; setting it to `false` accepts
+any server certificate and is logged as a warning.  jPOS uses JSSE HTTPS endpoint
 identification, including standard certificate SAN and wildcard handling.  The
 optional `servername` property overrides the DNS name to verify, for example
 when the network endpoint is reached through an alias.
@@ -95,4 +97,8 @@ certificates that carry no DNS SAN at all.  If a host presents a certificate
 issued for a different name (for example a cluster node presenting its
 sibling's certificate), `servername` has to be one of the names actually listed
 in that certificate.
+
+On the server side, `clientauth` set to `true` requires a client certificate
+and validates it against the configured key store, whatever the value of
+`serverauth`.
 ====

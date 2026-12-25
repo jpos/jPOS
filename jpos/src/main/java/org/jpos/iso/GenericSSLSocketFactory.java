@@ -21,6 +21,8 @@ package org.jpos.iso;
 import org.jpos.core.Configurable;
 import org.jpos.core.Configuration;
 import org.jpos.core.ConfigurationException;
+import org.jpos.util.LogEvent;
+import org.jpos.util.Logger;
 import org.jpos.util.SimpleLogSource;
 
 import javax.net.ssl.*;
@@ -58,7 +60,7 @@ public class GenericSSLSocketFactory
     private String keyPassword=null;
     private String serverName;
     private boolean clientAuthNeeded=false;
-    private boolean serverAuthNeeded=false;
+    private boolean serverAuthNeeded=true;
     private String[] enabledCipherSuites;
     private String[] enabledProtocols;
 
@@ -111,6 +113,7 @@ public class GenericSSLSocketFactory
 
     /**
      * Toggles whether outbound sockets validate the server certificate chain and hostname.
+     * Validation is enabled by default.
      *
      * @param serverAuthNeeded validate the server certificate chain and hostname on outbound sockets
      */
@@ -120,26 +123,43 @@ public class GenericSSLSocketFactory
 
     private TrustManager[] getTrustManagers(KeyStore ks)
         throws GeneralSecurityException {
-        if (serverAuthNeeded) {
-            TrustManagerFactory tm = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
-            tm.init( ks ); 
-            return tm.getTrustManagers(); 
-        } else {
-            // Create a trust manager that does not validate certificate chains
-            return new TrustManager[]{
-                new X509TrustManager() {
-                    public java.security.cert.X509Certificate[] getAcceptedIssuers() {
-                        return new java.security.cert.X509Certificate[] {};
-                    }
-                    public void checkClientTrusted(
-                        java.security.cert.X509Certificate[] certs, String authType) {
-                    }
-                    public void checkServerTrusted(
-                        java.security.cert.X509Certificate[] certs, String authType) {
-                    }
+        TrustManagerFactory tm = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
+        tm.init( ks );
+        TrustManager[] tma = tm.getTrustManagers();
+        if (serverAuthNeeded)
+            return tma;
+        Logger.log(new LogEvent(this, "warn",
+            "serverauth=false: server certificates are not validated"));
+        X509TrustManager x509 = null;
+        if (clientAuthNeeded) {
+            for (TrustManager t : tma) {
+                if (t instanceof X509TrustManager) {
+                    x509 = (X509TrustManager) t;
+                    break;
                 }
-            };
+            }
+            if (x509 == null)
+                throw new GeneralSecurityException("No X509TrustManager available");
         }
+        final X509TrustManager clientTrust = x509;
+        // Server certificates are not validated; client certificates are when clientauth is set.
+        return new TrustManager[]{
+            new X509TrustManager() {
+                public java.security.cert.X509Certificate[] getAcceptedIssuers() {
+                    return clientTrust != null ?
+                        clientTrust.getAcceptedIssuers() : new java.security.cert.X509Certificate[] {};
+                }
+                public void checkClientTrusted(
+                    java.security.cert.X509Certificate[] certs, String authType)
+                    throws java.security.cert.CertificateException {
+                    if (clientTrust != null)
+                        clientTrust.checkClientTrusted(certs, authType);
+                }
+                public void checkServerTrusted(
+                    java.security.cert.X509Certificate[] certs, String authType) {
+                }
+            }
+        };
     }
 
     /**
@@ -316,9 +336,9 @@ public class GenericSSLSocketFactory
     }
 
     /**
-     * Returns whether outbound sockets validate the server certificate chain.
+     * Returns whether outbound sockets validate the server certificate chain and hostname.
      *
-     * @return {@code true} when outbound sockets validate the server certificate chain
+     * @return {@code true} when outbound sockets validate the server certificate chain and hostname
      */
     public boolean getServerAuthNeeded() {
         return serverAuthNeeded;
@@ -348,7 +368,7 @@ public class GenericSSLSocketFactory
         this.cfg = cfg;
         keyStore = cfg.get("keystore");
         clientAuthNeeded = cfg.getBoolean("clientauth");
-        serverAuthNeeded = cfg.getBoolean("serverauth");
+        serverAuthNeeded = cfg.getBoolean("serverauth", true);
         serverName = cfg.get("servername");
         password = cfg.get("storepassword", null);
         keyPassword = cfg.get("keypassword", null);
