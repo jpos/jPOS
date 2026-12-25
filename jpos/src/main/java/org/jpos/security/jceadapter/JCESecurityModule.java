@@ -636,7 +636,8 @@ public class JCESecurityModule extends BaseSMAdapter<SecureDESKey> {
         String calcCVC3 = calculateCVC3(imkcvc3, accountNo, acctSeqNo,
                 atc, upn, data, mkdm
         );
-        cvc3 = cvc3==null?"":cvc3;
+        if (cvc3 == null || !cvc3.matches("\\d{3,5}"))
+            return false;
         //get some last digits
         calcCVC3 = calcCVC3.substring(5-cvc3.length());
         return calcCVC3.equals(cvc3);

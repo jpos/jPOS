@@ -1047,7 +1047,25 @@ public class JCESecurityModuleTest {
         byte[] upn = ISOUtil.hex2byte("00002710");
         boolean result = jcesecmod.verifyCVC3(imkcvc3, accountNo, accntSeqNo, atc
                         ,upn, data, MKDMethod.OPTION_A, cvc3);
-        assertTrue(result);
+        assertFalse(result);
+    }
+
+    @Test
+    public void testVerifyCVC3RequiresThreeToFiveDigits() throws Throwable {
+        String accountNo = "1234567890123456";
+        String accntSeqNo = "00";
+        byte[] data = ISOUtil.hex2byte("123456789012345D12012061000110000000");
+        byte[] atc = ISOUtil.hex2byte("2710");
+        byte[] upn = ISOUtil.hex2byte("00002710");
+        String full = jcesecmod.generateCVC3(imkcvc3, accountNo, accntSeqNo, atc
+                        ,upn, data, MKDMethod.OPTION_A);
+        for (int digits = 3; digits <= 5; digits++)
+            assertTrue(jcesecmod.verifyCVC3(imkcvc3, accountNo, accntSeqNo, atc
+                        ,upn, data, MKDMethod.OPTION_A, full.substring(5 - digits)));
+        for (String cvc3 : new String[] { "", full.substring(4), full.substring(3),
+                        "0" + full, " " + full.substring(2), "abc" })
+            assertFalse(jcesecmod.verifyCVC3(imkcvc3, accountNo, accntSeqNo, atc
+                        ,upn, data, MKDMethod.OPTION_A, cvc3), "cvc3='" + cvc3 + "'");
     }
 
     @Test

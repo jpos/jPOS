@@ -1104,7 +1104,9 @@ public interface SMAdapter<T> {
      * @param cvc3 dynamic Card Verification Code 3. Should contain 5 decimal
      *        digits. Max value is {@code "65535"} (decimal representation
      *        of 2 byte value). Is possible to pass shorter cvc3 value e.g.
-     *        {@code "789"} matches with calcuated CVC3 {@code "04789"}
+     *        {@code "789"} matches with calcuated CVC3 {@code "04789"}.
+     *        A value that is {@code null} or is not 3 to 5 decimal digits
+     *        does not verify.
      * @return true if cvc3 is valid false if not
      * @throws SMException on security module error
      */
