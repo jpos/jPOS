@@ -19,13 +19,17 @@
 package org.jpos.util;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Arrays;
+import java.util.PrimitiveIterator;
 import java.util.concurrent.CountDownLatch;
+import java.util.function.LongSupplier;
 
 
 public class ThroughputControlTestCase {
@@ -135,6 +139,32 @@ public class ThroughputControlTestCase {
         assertEquals(50L, ThroughputControl.pollInterval(200), "floor");
         assertEquals(100L, ThroughputControl.pollInterval(1000), "10 percent");
         assertEquals(500L, ThroughputControl.pollInterval(10000), "ceiling");
+    }
+
+    @Test
+    void saturatedWindowReplenishesAfterThePeriod() {
+        // Clock readings: constructor, first call (entry, check), second call (entry, three checks, return)
+        PrimitiveIterator.OfLong readings = millis(0L, 0L, 0L, 40L, 90L, 100L, 101L, 103L);
+        ThroughputControl tc = new ThroughputControl(new int[] { 1 }, new int[] { 100 }, readings::nextLong);
+
+        assertEquals(0L, tc.control(), "below the threshold");
+        assertEquals(63L, tc.control(), "delay from 40 to 103");
+        assertFalse(readings.hasNext(), "should still be throttled at exactly 100 ms");
+    }
+
+    @Test
+    void replenishesWhenTheTimeSourceWrapsAround() {
+        long origin = Long.MAX_VALUE - 50_000_000L;
+        PrimitiveIterator.OfLong readings = millis(0L, 0L, 0L, 40L, 101L, 101L);
+        LongSupplier clock = () -> origin + readings.nextLong();
+        ThroughputControl tc = new ThroughputControl(new int[] { 1 }, new int[] { 100 }, clock);
+
+        assertEquals(0L, tc.control(), "below the threshold");
+        assertEquals(61L, tc.control(), "delay from 40 to 101");
+    }
+
+    private static PrimitiveIterator.OfLong millis(long... values) {
+        return Arrays.stream(values).map(v -> v * 1_000_000L).iterator();
     }
 }
 
