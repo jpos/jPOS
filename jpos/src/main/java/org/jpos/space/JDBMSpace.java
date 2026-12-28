@@ -30,9 +30,9 @@ import java.io.Externalizable;
 import java.io.IOException;
 import java.io.ObjectInput;
 import java.io.ObjectOutput;
-import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
+import java.util.concurrent.TimeUnit;
 
 /**
  * JDBM based persistent space implementation
@@ -339,13 +339,13 @@ public class JDBMSpace<K,V> extends TimerTask implements Space<K,V>, PersistentS
      */
     public synchronized V in (Object key, long timeout) {
         Object obj;
-        Instant now = Instant.now();
-        long duration;
+        LSpace.Deadline deadline = deadline (timeout);
+        long remaining;
         while ((obj = inp (key)) == null &&
-                (duration = Duration.between(now, Instant.now()).toMillis()) < timeout)
+                (remaining = remaining (deadline)) > 0L)
         {
             try {
-                this.wait (timeout - duration);
+                TimeUnit.NANOSECONDS.timedWait (this, remaining);
             } catch (InterruptedException ignored) { }
         }
         return (V) obj;
@@ -375,13 +375,13 @@ public class JDBMSpace<K,V> extends TimerTask implements Space<K,V>, PersistentS
      */
     public synchronized V rd  (Object key, long timeout) {
         Object obj;
-        Instant now = Instant.now();
-        long duration;
+        LSpace.Deadline deadline = deadline (timeout);
+        long remaining;
         while ((obj = rdp (key)) == null &&
-                (duration = Duration.between(now, Instant.now()).toMillis()) < timeout)
+                (remaining = remaining (deadline)) > 0L)
         {
             try {
-                this.wait (timeout - duration);
+                TimeUnit.NANOSECONDS.timedWait (this, remaining);
             } catch (InterruptedException ignored) { }
         }
         return (V) obj;
@@ -395,16 +395,32 @@ public class JDBMSpace<K,V> extends TimerTask implements Space<K,V>, PersistentS
     }
     public synchronized V nrd  (Object key, long timeout) {
         Object obj;
-        Instant now = Instant.now();
-        long duration;
+        LSpace.Deadline deadline = deadline (timeout);
+        long remaining;
         while ((obj = rdp (key)) != null &&
-                (duration = Duration.between(now, Instant.now()).toMillis()) < timeout)
+                (remaining = remaining (deadline)) > 0L)
         {
             try {
-                this.wait (Math.min(NRD_RESOLUTION, timeout - duration));
+                TimeUnit.NANOSECONDS.timedWait (
+                    this, Math.min (TimeUnit.MILLISECONDS.toNanos (NRD_RESOLUTION), remaining)
+                );
             } catch (InterruptedException ignored) { }
         }
         return (V) obj;
+    }
+
+    /**
+     * Wait budgets are measured as elapsed time, which wall-clock adjustments do not
+     * affect. Entry expiration stays in epoch time so that it survives a restart.
+     *
+     * @return the end of a positive budget, or null when there is nothing to wait for
+     */
+    private static LSpace.Deadline deadline (long timeout) {
+        return timeout > 0L ? new LSpace.Deadline (System.nanoTime(), timeout) : null;
+    }
+    /** @return nanoseconds left to wait; zero or negative once the budget is spent */
+    private static long remaining (LSpace.Deadline deadline) {
+        return deadline != null ? deadline.remaining (System.nanoTime()) : 0L;
     }
 
     /**
@@ -429,14 +445,14 @@ public class JDBMSpace<K,V> extends TimerTask implements Space<K,V>, PersistentS
         return false;
     }
     public boolean existAny (Object[] keys, long timeout) {
-        Instant now = Instant.now();
-        long duration;
-        while ((duration = Duration.between(now, Instant.now()).toMillis()) < timeout) {
+        LSpace.Deadline deadline = deadline (timeout);
+        long remaining;
+        while ((remaining = remaining (deadline)) > 0L) {
             if (existAny (keys))
                 return true;
             synchronized (this) {
                 try {
-                    wait (timeout - duration);
+                    TimeUnit.NANOSECONDS.timedWait (this, remaining);
                 } catch (InterruptedException ignored) { }
             }
         }
