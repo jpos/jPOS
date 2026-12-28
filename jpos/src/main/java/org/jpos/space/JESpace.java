@@ -19,9 +19,9 @@
 package org.jpos.space;
 
 import java.io.*;
-import java.time.Duration;
 import java.time.Instant;
 import java.util.Map;
+import java.util.Objects;
 import java.util.HashMap;
 import java.util.Set;
 import java.util.concurrent.Future;
@@ -40,6 +40,7 @@ import com.sleepycat.persist.model.SecondaryKey;
 import com.sleepycat.persist.model.Relationship;
 import java.util.HashSet;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
 
 import org.jpos.iso.ISOUtil;
 import org.jpos.util.Log;
@@ -87,6 +88,11 @@ public class JESpace<K,V> extends Log implements LocalSpace<K,V>, PersistentSpac
     private Future gcTask;
     private final Serializer.DeserializationLimits serialLimits;
     private final boolean allowPackagerMetadata;
+    /** Attempts made at an operation that keeps being chosen as a deadlock victim. */
+    private static final int MAX_DEADLOCK_ATTEMPTS = 10;
+    private final ReentrantLock putLock = new ReentrantLock();
+    /** True for an instance handed out by {@link #getSpace(String, String)}. */
+    private volatile boolean shared;
 
     /** Registry mapping space names to their JESpace instances. */
     static final Map<String,Space> spaceRegistrar = 
@@ -139,51 +145,53 @@ public class JESpace<K,V> extends Log implements LocalSpace<K,V>, PersistentSpac
         out (key, value, 0L);
     }
     public void out (K key, V value, long timeout) {
-        Transaction txn = null;
+        requireEntry (key, value);
         try {
-            txn = dbe.beginTransaction (null, null);
-            Ref ref = new Ref(key.toString(), value, timeout);
-            pIndex.put (ref);
-            if (timeout > 0L)
-                gcpIndex.putNoReturn (
-                    new GCRef (ref.getId(), ref.getExpiration())
-                );
-            txn.commit();
-            txn = null;
-            synchronized (this) {
-                notifyAll ();
-            }
-            if (sl != null)
-                notifyListeners(key, value);
+            db (() -> {
+                Transaction txn = dbe.beginTransaction (null, null);
+                try {
+                    insert (txn, new Ref (key.toString(), value, timeout));
+                    txn.commit();
+                    txn = null;
+                    return null;
+                } finally {
+                    if (txn != null)
+                        txn.abort();
+                }
+            });
+        } catch (SpaceError e) {
+            throw e;
         } catch (Exception e) {
             throw new SpaceError (e);
-        } finally {
-            if (txn != null)
-                abort (txn);
         }
+        entryAdded (key, value);
     }
     public void push (K key, V value, long timeout) {
-        Transaction txn = null;
+        requireEntry (key, value);
         try {
-            txn = dbe.beginTransaction (null, null);
-            Ref ref = new Ref(key.toString(), value, timeout);
-            pIndex.put (ref);
-            pIndex.delete (ref.getId());
-            ref.reverseId();
-            pIndex.put (ref);
-            txn.commit();
-            txn = null;
-            synchronized (this) {
-                notifyAll ();
-            }
-            if (sl != null)
-                notifyListeners(key, value);
+            db (() -> {
+                Transaction txn = dbe.beginTransaction (null, null);
+                try {
+                    // The sequence assigns the id; the entry is then moved ahead of the queue.
+                    Ref ref = new Ref (key.toString(), value, timeout);
+                    pIndex.put (txn, ref);
+                    pIndex.delete (txn, ref.getId());
+                    ref.reverseId();
+                    insert (txn, ref);      // registers a leased entry for gc under its final id
+                    txn.commit();
+                    txn = null;
+                    return null;
+                } finally {
+                    if (txn != null)
+                        txn.abort();
+                }
+            });
+        } catch (SpaceError e) {
+            throw e;
         } catch (Exception e) {
             throw new SpaceError (e);
-        } finally {
-            if (txn != null)
-                abort (txn);
         }
+        entryAdded (key, value);
     }
     public void push (K key, V value) {
         push (key, value, 0L);
@@ -198,73 +206,82 @@ public class JESpace<K,V> extends Log implements LocalSpace<K,V>, PersistentSpac
     }
 
     @SuppressWarnings("unchecked")
-    public synchronized V in (Object key) {
-        Object obj;
-        while ((obj = inp (key)) == null) {
-            try {
-                this.wait ();
-            } catch (InterruptedException ignored) { }
-        }
-        return (V) obj;
+    public V in (Object key) {
+        return (V) await (key, true, null);
     }
     @SuppressWarnings("unchecked")
-    public synchronized V in (Object key, long timeout) {
-        Object obj;
-        Instant now = Instant.now();
-        long duration;
-        while ((obj = inp (key)) == null &&
-                (duration = Duration.between(now, Instant.now()).toMillis()) < timeout)
-        {
-            try {
-                this.wait (timeout - duration);
-            } catch (InterruptedException ignored) { }
-        }
-        return (V) obj;
+    public V in (Object key, long timeout) {
+        if (timeout <= 0L)
+            return inp (key);       // zero or negative: one immediate check
+        return (V) await (key, true, new LSpace.Deadline (System.nanoTime(), timeout));
     }
 
     @SuppressWarnings("unchecked")
-    public synchronized V rd  (Object key) {
-        Object obj;
-        while ((obj = rdp (key)) == null) {
-            try {
-                this.wait ();
-            } catch (InterruptedException ignored) { }
-        }
-        return (V) obj;
+    public V rd  (Object key) {
+        return (V) await (key, false, null);
     }
     @SuppressWarnings("unchecked")
-    public synchronized V rd  (Object key, long timeout) {
-        Object obj;
-        Instant now = Instant.now();
-        long duration;
-        while ((obj = rdp (key)) == null &&
-                (duration = Duration.between(now, Instant.now()).toMillis()) < timeout)
-        {
+    public V rd  (Object key, long timeout) {
+        if (timeout <= 0L)
+            return rdp (key);       // zero or negative: one immediate check
+        return (V) await (key, false, new LSpace.Deadline (System.nanoTime(), timeout));
+    }
+
+    /**
+     * Waits for an entry. An interrupted wait returns null with the interrupt flag set.
+     *
+     * @param deadline end of the wait budget, or null to wait without limit
+     */
+    private synchronized Object await (Object key, boolean remove, LSpace.Deadline deadline) {
+        for (;;) {
+            Object obj = remove ? inp (key) : rdp (key);
+            if (obj != null)
+                return obj;
             try {
-                this.wait (timeout - duration);
-            } catch (InterruptedException ignored) { }
+                if (deadline == null) {
+                    this.wait ();
+                } else {
+                    long remaining = deadline.remaining (System.nanoTime());
+                    if (remaining <= 0L)
+                        return null;
+                    TimeUnit.NANOSECONDS.timedWait (this, remaining);
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return null;
+            }
         }
-        return (V) obj;
     }
     public synchronized void nrd  (Object key) {
         while (rdp (key) != null) {
             try {
                 this.wait (NRD_RESOLUTION);
-            } catch (InterruptedException ignored) { }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            }
         }
     }
     public synchronized V nrd  (Object key, long timeout) {
-        Object obj;
-        Instant now = Instant.now();
-        long duration;
-        while ((obj = rdp (key)) != null &&
-                (duration = Duration.between(now, Instant.now()).toMillis()) < timeout)
-        {
+        if (timeout <= 0L)
+            return rdp (key);       // zero or negative: one immediate check
+        LSpace.Deadline deadline = new LSpace.Deadline (System.nanoTime(), timeout);
+        for (;;) {
+            V obj = rdp (key);
+            if (obj == null)
+                return null;
+            long remaining = deadline.remaining (System.nanoTime());
+            if (remaining <= 0L)
+                return obj;
             try {
-                this.wait (Math.min(NRD_RESOLUTION, timeout - duration));
-            } catch (InterruptedException ignored) { }
+                TimeUnit.NANOSECONDS.timedWait (
+                    this, Math.min (TimeUnit.MILLISECONDS.toNanos (NRD_RESOLUTION), remaining)
+                );
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return obj;
+            }
         }
-        return (V) obj;
     }
     @SuppressWarnings("unchecked")
     public V inp (Object key) {
@@ -276,62 +293,163 @@ public class JESpace<K,V> extends Log implements LocalSpace<K,V>, PersistentSpac
     }
 
     public boolean existAny (Object[] keys) {
-        for (Object key : keys) {
-            if (rdp(key) != null) {
-                return true;
-            }
-        }
-        return false;
+        requireKeys (keys);
+        return anyPresent (keys);
     }
     public boolean existAny (Object[] keys, long timeout) {
-        Instant now = Instant.now();
-        long duration;
-        while ((duration = Duration.between(now, Instant.now()).toMillis()) < timeout) {
-            if (existAny (keys))
-                return true;
-            synchronized (this) {
+        requireKeys (keys);
+        if (keys.length == 0)
+            return false;
+        if (timeout <= 0L)
+            return anyPresent (keys);   // zero or negative: one immediate scan
+        LSpace.Deadline deadline = new LSpace.Deadline (System.nanoTime(), timeout);
+        // Scanning under the monitor, as rd and in do, so that a write is not missed.
+        synchronized (this) {
+            for (;;) {
+                if (anyPresent (keys))
+                    return true;
+                long remaining = deadline.remaining (System.nanoTime());
+                if (remaining <= 0L)
+                    return false;
                 try {
-                    wait (timeout - duration);
-                } catch (InterruptedException ignored) { }
+                    TimeUnit.NANOSECONDS.timedWait (this, remaining);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return false;
+                }
             }
+        }
+    }
+    private boolean anyPresent (Object[] keys) {
+        for (Object key : keys) {
+            if (rdp (key) != null)
+                return true;
         }
         return false;
     }
-    public synchronized void put (K key, V value, long timeout) {
-        while (inp (key) != null)
-            ; // NOPMD
-        out (key, value, timeout);
+    /** Validates the whole array before any key is inspected. */
+    private static void requireKeys (Object[] keys) {
+        Objects.requireNonNull (keys, "keys");
+        for (Object key : keys)
+            Objects.requireNonNull (key, "key");
+    }
+    /** Validates a producer's arguments before anything is written or removed. */
+    private static void requireEntry (Object key, Object value) {
+        Objects.requireNonNull (key, "key");
+        Objects.requireNonNull (value, "value");
+    }
+    public void put (K key, V value, long timeout) {
+        requireEntry (key, value);
+        // Replacements are serialized so that two of them cannot both find the key
+        // empty; readers and takers are kept out by the transaction.
+        putLock.lock();
+        try {
+            db (() -> {
+                Transaction txn = dbe.beginTransaction (null, null);
+                EntityCursor<Ref> cursor = null;
+                try {
+                    cursor = sIndex.subIndex (key.toString()).entities (txn, null);
+                    for (Ref ref = cursor.first (LockMode.RMW); ref != null; ref = cursor.next (LockMode.RMW)) {
+                        cursor.delete();
+                        if (ref.hasExpiration())
+                            gcpIndex.delete (txn, ref.getId());
+                    }
+                    cursor.close(); cursor = null;
+                    insert (txn, new Ref (key.toString(), value, timeout));
+                    txn.commit(); txn = null;
+                    return null;
+                } finally {
+                    if (cursor != null)
+                        cursor.close();
+                    if (txn != null)
+                        txn.abort();
+                }
+            });
+        } catch (SpaceError e) {
+            throw e;
+        } catch (Exception e) {
+            throw new SpaceError (e);
+        } finally {
+            putLock.unlock();
+        }
+        entryAdded (key, value);
     }
     /** Removes all existing entries for the key then writes a single entry (head-of-queue replacement).
      * @param key the entry key
      * @param value the new value
      */
-    public synchronized void put (K key, V value) {
-        while (inp (key) != null)
-            ; // NOPMD
-        out (key, value);
+    public void put (K key, V value) {
+        put (key, value, 0L);
+    }
+    private void insert (Transaction txn, Ref ref) throws DatabaseException {
+        pIndex.put (txn, ref);
+        if (ref.hasExpiration())
+            gcpIndex.putNoReturn (txn, new GCRef (ref.getId(), ref.getExpiration()));
+    }
+    private void entryAdded (Object key, Object value) {
+        synchronized (this) {
+            notifyAll ();
+        }
+        if (sl != null)
+            notifyListeners (key, value);
+    }
+    /** A database operation; each run uses its own transaction. */
+    private interface DbOp<T> {
+        T run () throws DatabaseException;
+    }
+    /**
+     * Runs a database operation, again if it was chosen as a deadlock victim.
+     *
+     * A pending interrupt is held back while the operation runs and set again
+     * afterwards: Berkeley DB invalidates the whole environment when it finds the
+     * calling thread interrupted.
+     */
+    private <T> T db (DbOp<T> op) throws DatabaseException {
+        boolean interrupted = Thread.interrupted();
+        try {
+            for (int attempt = 1; ; attempt++) {
+                try {
+                    return op.run();
+                } catch (DeadlockException e) {
+                    if (attempt >= MAX_DEADLOCK_ATTEMPTS)
+                        throw e;
+                }
+            }
+        } finally {
+            if (interrupted)
+                Thread.currentThread().interrupt();
+        }
     }
     /** Runs a garbage-collection pass removing expired entries from the BDB JE store.
      * @throws DatabaseException on BDB error
      */
     public void gc () throws DatabaseException {
-        Transaction txn = null;
-        EntityCursor<GCRef> cursor = null;
+        if (!gcSem.tryAcquire())
+            return;
         try {
-            if (!gcSem.tryAcquire())
-                return;
-            txn = dbe.beginTransaction (null, null);
-            cursor = gcsIndex.entities (
-                txn, 0L, true, Instant.now().toEpochMilli(), false, null
-            );
-            for (GCRef gcRef: cursor) {
-                pIndex.delete (gcRef.getId());
-                cursor.delete ();
-            }
-            cursor.close();
-            cursor = null;
-            txn.commit();
-            txn = null;
+            db (() -> {
+                Transaction txn = dbe.beginTransaction (null, null);
+                EntityCursor<GCRef> cursor = null;
+                try {
+                    cursor = gcsIndex.entities (
+                        txn, 0L, true, Instant.now().toEpochMilli(), false, null
+                    );
+                    for (GCRef gcRef = cursor.first (LockMode.RMW); gcRef != null; gcRef = cursor.next (LockMode.RMW)) {
+                        pIndex.delete (txn, gcRef.getId());
+                        cursor.delete ();
+                    }
+                    cursor.close();
+                    cursor = null;
+                    txn.commit();
+                    txn = null;
+                    return null;
+                } finally {
+                    if (cursor != null)
+                        cursor.close();
+                    if (txn != null)
+                        txn.abort();
+                }
+            });
             if (sl != null) {
                 synchronized (this) {
                     if (sl != null && sl.getKeySet().isEmpty())
@@ -339,10 +457,6 @@ public class JESpace<K,V> extends Log implements LocalSpace<K,V>, PersistentSpac
                 }
             }
         } finally {
-            if (cursor != null)
-                cursor.close();
-            if (txn != null)
-                abort (txn);
             gcSem.release();
         }
     }
@@ -353,7 +467,17 @@ public class JESpace<K,V> extends Log implements LocalSpace<K,V>, PersistentSpac
             warn(e);
         }
     }
+    /**
+     * Releases the store of a space created with the constructor, so that it can be
+     * opened again. A space obtained from {@link #getSpace(String, String)} or
+     * {@link SpaceFactory} is shared by all its users and ignores this call.
+     */
     public void close () throws DatabaseException {
+        if (shared)
+            return;
+        release ();
+    }
+    private void release () throws DatabaseException {
         gcSem.acquireUninterruptibly();
         gcTask.cancel(false);
         while (!gcTask.isDone()) {
@@ -366,6 +490,7 @@ public class JESpace<K,V> extends Log implements LocalSpace<K,V>, PersistentSpac
     }
 
     /** Returns (or creates) the named JESpace stored at the given path.
+     * The instance is shared: {@link #close()} has no effect on it.
      * @param name space name
      * @param path filesystem path for BDB JE environment
      * @return the JESpace instance
@@ -375,9 +500,16 @@ public class JESpace<K,V> extends Log implements LocalSpace<K,V>, PersistentSpac
         JESpace sp = (JESpace) spaceRegistrar.get (name);
         if (sp == null) {
             sp = new JESpace(name, path);
+            sp.shared = true;
             spaceRegistrar.put (name, sp);
         }
         return sp;
+    }
+    /** Releases a shared space and forgets it, for tests that need the store closed. */
+    synchronized static void releaseForTest (String name) {
+        JESpace sp = (JESpace) spaceRegistrar.remove (name);
+        if (sp != null)
+            sp.release ();
     }
     /** Returns (or creates) the named JESpace using the name as the storage path.
      * @param name space name and storage path
@@ -387,6 +519,10 @@ public class JESpace<K,V> extends Log implements LocalSpace<K,V>, PersistentSpac
         return getSpace (name, name);        
     }
     private Object getObject (Object key, boolean remove) throws DatabaseException {
+        Objects.requireNonNull (key, "key");
+        return db (() -> fetch (key, remove));
+    }
+    private Object fetch (Object key, boolean remove) throws DatabaseException {
         Transaction txn = null;
         EntityCursor<Ref> cursor = null;
         Template tmpl = null;
@@ -397,7 +533,9 @@ public class JESpace<K,V> extends Log implements LocalSpace<K,V>, PersistentSpac
         try {
             txn = dbe.beginTransaction (null, null);
             cursor = sIndex.subIndex(key.toString()).entities(txn, null);
-            for (Ref ref : cursor) {
+            // A take locks for writing as it reads, so that concurrent takes queue up.
+            LockMode mode = remove ? LockMode.RMW : null;
+            for (Ref ref = cursor.first (mode); ref != null; ref = cursor.next (mode)) {
                 if (ref.isActive()) {
                     Object value = ref.getValue(serialLimits, allowPackagerMetadata);
                     if (tmpl != null && !tmpl.equals (value))
@@ -427,14 +565,6 @@ public class JESpace<K,V> extends Log implements LocalSpace<K,V>, PersistentSpac
                 txn.abort();
         }
     }
-    private void abort (Transaction txn) throws SpaceError {
-        try {
-            txn.abort();
-        } catch (DatabaseException e) {
-            throw new SpaceError (e);
-        }
-    }
-
     private LocalSpace<Object,SpaceListener> getSL() {
         synchronized (this) {
             if (sl == null)
@@ -555,7 +685,18 @@ public class JESpace<K,V> extends Log implements LocalSpace<K,V>, PersistentSpac
             this.key = key;
             this.value =  serialize (value);
             if (timeout > 0L)
-                this.expires = Instant.now().toEpochMilli() + timeout;
+                this.expires = expiration (Instant.now().toEpochMilli(), timeout);
+        }
+
+        /**
+         * Last epoch millisecond at which an entry written at {@code now} with a
+         * positive lifetime is live. When that falls beyond the range of the clock
+         * the result is {@code Long.MAX_VALUE}, a time the clock never passes, so
+         * the entry stays leased and is live at every time the clock can show.
+         */
+        static long expiration (long now, long timeout) {
+            long expires = now + timeout;
+            return expires < now ? Long.MAX_VALUE : expires;
         }
 
         /**
@@ -580,7 +721,11 @@ public class JESpace<K,V> extends Log implements LocalSpace<K,V>, PersistentSpac
          * @return {@code true} if expired
          */
         public boolean isExpired () {
-            return expires > 0L && expires < Instant.now().toEpochMilli();
+            return isExpired (Instant.now().toEpochMilli());
+        }
+
+        boolean isExpired (long now) {
+            return expires > 0L && expires < now;
         }
 
         /**

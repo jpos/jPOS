@@ -17,3 +17,15 @@ or
 Space sp = SpaceFactory("je:myspace:data/myspace");
 -----
 
+
+A space obtained from +SpaceFactory+ (or from +JESpace.getSpace+) is shared by
+everyone that asks for the same name, so calling +close()+ on it has no effect.
+A space created with +new JESpace(name, path)+ belongs to its creator, and its
++close()+ releases the store so that it can be opened again.
+
+[NOTE]
+====
+An entry written with a positive lifetime is always leased. Expiration is kept
+as a wall-clock time so that it remains meaningful after a restart, while the
+time a consumer is willing to wait is measured as elapsed time.
+====
