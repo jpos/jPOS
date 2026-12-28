@@ -24,11 +24,11 @@ import org.jpos.util.Loggeable;
 import java.io.PrintStream;
 import java.io.Serializable;
 import java.lang.ref.Cleaner;
+import java.lang.ref.WeakReference;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.LockSupport;
 import java.util.concurrent.locks.ReentrantLock;
@@ -49,6 +49,10 @@ import java.util.concurrent.locks.ReentrantLock;
  *   <li>Full LocalSpace compatibility: Drop-in replacement with same API and behavior</li>
  *   <li>JFR instrumentation: All operations emit SpaceEvent for monitoring</li>
  * </ul>
+ *
+ * <p>Lifecycle: an LSpace is a transient space, so {@link #close()} is a no-op. Lease cleanup runs
+ * on a periodic task that only holds a weak reference to the space; once the space becomes
+ * unreachable the task is cancelled and the space can be garbage-collected.</p>
  *
  * Concurrency notes (core safety invariants):
  * - Never remove a KeyEntry from entries while threads are waiting on that entry's hasValue Condition,
@@ -76,14 +80,18 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
     private static final int MAX_ENTRIES_IN_DUMP = 1000;
 
     private static final long ONE_MILLION = 1_000_000L; // millis -> nanos
-    private static final long NO_TIMEOUT = -1L;
+    private static final long NO_TIMEOUT = -1L;         // producers: no lease
+
+    /**
+     * Longest span handled with {@link System#nanoTime()} arithmetic (about 146 years).
+     * Deadlines stay within half of the {@code long} range so that differences never overflow.
+     */
+    private static final long MAX_NANOS = Long.MAX_VALUE / 2;
+    private static final long MAX_MILLIS = MAX_NANOS / ONE_MILLION;
 
     private final Set<K>[] expirables;
     private long lastLongGC = System.nanoTime();
-    private final AtomicBoolean closed = new AtomicBoolean(false);
     private static final Cleaner CLEANER = Cleaner.create();
-    private final Cleaner.Cleanable cleanable;
-    private final CleaningState cleaningState;
 
     /**
      * Per-key synchronization and queue structure.
@@ -105,9 +113,17 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
           ConcurrentHashMap.newKeySet(),
           ConcurrentHashMap.newKeySet()
         };
-        this.gcFuture = SpaceFactory.getGCExecutor().scheduleAtFixedRate(this, GCDELAY, GCDELAY, TimeUnit.MILLISECONDS);
-        this.cleaningState = new CleaningState(gcFuture, entries, expirables);
-        this.cleanable = CLEANER.register(this, cleaningState);
+        // The executor must not retain this space: the task holds a weak reference
+        // and the cleaner cancels it once the space is unreachable.
+        GCTask task = new GCTask(this);
+        this.gcFuture = SpaceFactory.getGCExecutor().scheduleAtFixedRate(task, GCDELAY, GCDELAY, TimeUnit.MILLISECONDS);
+        task.future = gcFuture;
+        CLEANER.register(this, new GCCancel(gcFuture));
+    }
+
+    /** Converts a positive millisecond span to nanoseconds, saturating at {@link #MAX_NANOS}. */
+    private static long toNanos(long millis) {
+        return millis >= MAX_MILLIS ? MAX_NANOS : millis * ONE_MILLION;
     }
 
     // -------------------------
@@ -159,26 +175,31 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
         enqueueValue("put", key, value, timeout, (ent,v) -> {
             ent.queue.clear();
             ent.queue.addLast(v);
-            ent.hasExpirable = timeout > 0;
-            if (timeout <= 0)
+            ent.hasExpirable = isLeased(timeout);
+            if (!ent.hasExpirable)
                 unregisterExpirable(key);
         });
+    }
+
+    private static boolean isLeased(long timeout) {
+        return timeout > 0 && timeout <= MAX_MILLIS;
     }
 
     /**
      * Common method for all enqueuing operations (out, push, put, with/out timeout)
      */
     private void enqueueValue(String opTag, K key, V value, long timeout, Enqueuer op) {
-        ensureOpen();
         var jfr = new SpaceEvent(opTag + (timeout > 0 ? ":tim" : ""), "" + key);
         jfr.begin();
         try {
             if (key == null || value == null)
                 throw new NullPointerException("key=" + key + ", value=" + value);
 
+            // Lifetimes beyond MAX_MILLIS cannot expire in practice and are stored unleased.
+            final boolean leased = isLeased(timeout);
             Object v = value;
-            if (timeout > 0)
-                v = new Expirable(value, System.nanoTime() + (timeout * ONE_MILLION));
+            if (leased)
+                v = new Expirable(value, System.nanoTime() + toNanos(timeout));
 
             while (true) {
                 KeyEntry entry = entries.computeIfAbsent(key, k -> new KeyEntry());
@@ -191,14 +212,14 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
 
                     op.enqueue(entry, v);
 
-                    if (timeout > 0) {
+                    if (leased) {
                         entry.hasExpirable = true;
                         registerExpirable(key, timeout);
                     }
 
-                    if (entry.queue.size() == 1) {  // was empty (or became empty after clear)
-                        entry.hasValue.signalAll(); // Wake ALL readers (multiple rd() can read same value)
-                    }
+                    // Wake ALL waiters on this key: several rd() can read the same value, and a
+                    // template waiter may match this value even if the queue was not empty.
+                    entry.hasValue.signalAll();
 
                     break;
                 } finally {
@@ -216,7 +237,6 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
 
     @Override
     public V rdp(Object key) {
-        ensureOpen();
         var jfr = new SpaceEvent("rdp", "" + key);
         jfr.begin();
         try {
@@ -230,7 +250,6 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
 
     @Override
     public V inp(Object key) {
-        ensureOpen();
         var jfr = new SpaceEvent("inp", "" + key);
         jfr.begin();
         try {
@@ -244,7 +263,6 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
 
     @Override
     public V in(Object key) {
-        ensureOpen();
         String op = key instanceof Template ? "in:tmpl" : "in";
         var jfr = new SpaceEvent(op, jfrTag(key));
         jfr.begin();
@@ -259,7 +277,6 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
 
     @Override
     public V in(Object key, long timeout) {
-        ensureOpen();
         String op = key instanceof Template ? "in:tim:tmpl" : "in:tim";
         var jfr = new SpaceEvent(op, jfrTag(key));
         jfr.begin();
@@ -274,7 +291,6 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
 
     @Override
     public V rd(Object key) {
-        ensureOpen();
         String op = key instanceof Template ? "rd:tmpl" : "rd";
         var jfr = new SpaceEvent(op, jfrTag(key));
         jfr.begin();
@@ -289,7 +305,6 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
 
     @Override
     public V rd(Object key, long timeout) {
-        ensureOpen();
         String op = key instanceof Template ? "rd:tim:tmpl" : "rd:tim";
         var jfr = new SpaceEvent(op, jfrTag(key));
         jfr.begin();
@@ -304,7 +319,6 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
 
     @Override
     public void nrd(Object key) {
-        ensureOpen();
         var jfr = new SpaceEvent("nrd", "" + key);
         jfr.begin();
         try {
@@ -338,12 +352,12 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
 
     @Override
     public V nrd(Object key, long timeout) {
-        ensureOpen();
         var jfr = new SpaceEvent("nrd:tim", "" + key);
         jfr.begin();
         try {
             K k = (K) key;
-            long deadline = System.nanoTime() + timeout * ONE_MILLION;
+            final boolean wait = timeout > 0;   // zero or negative: one immediate check
+            final long deadline = wait ? System.nanoTime() + toNanos(timeout) : 0L;
 
             while (true) {
                 KeyEntry entry = entries.get(k);
@@ -357,6 +371,8 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
                         postFetchHousekeeping(k, entry);
                         return null;
                     }
+                    if (!wait)
+                        return obj;
                     long remaining = deadline - System.nanoTime();
                     if (remaining <= 0)
                         return obj;
@@ -379,7 +395,51 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
 
     @Override
     public boolean existAny(K[] keys) {
-        ensureOpen();
+        requireKeys(keys);
+        return anyPresent(keys);
+    }
+
+    @Override
+    public boolean existAny(K[] keys, long timeout) {
+        requireKeys(keys);
+        var jfr = new SpaceEvent("existAny:tim", Integer.toString(keys.length));
+        jfr.begin();
+        try {
+            if (keys.length == 0)
+                return false;
+            if (anyPresent(keys))
+                return true;
+            if (timeout <= 0)       // zero or negative: one immediate check
+                return false;
+
+            final long deadline = System.nanoTime() + toNanos(timeout);
+            final long pollInterval = 10 * ONE_MILLION;
+
+            while (true) {
+                long remaining = deadline - System.nanoTime();
+                if (remaining <= 0)
+                    return false;
+                if (Thread.currentThread().isInterrupted())
+                    return false;   // interrupt flag is left set for the caller
+
+                LockSupport.parkNanos(Math.min(pollInterval, remaining));
+
+                if (anyPresent(keys))
+                    return true;
+            }
+        } finally {
+            jfr.commit();
+        }
+    }
+
+    /** Validates the whole array before any key is inspected. */
+    private void requireKeys(K[] keys) {
+        Objects.requireNonNull(keys, "keys");
+        for (K key : keys)
+            Objects.requireNonNull(key, "key");
+    }
+
+    private boolean anyPresent(K[] keys) {
         for (K key : keys) {
             if (rdp(key) != null)
                 return true;
@@ -388,36 +448,7 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
     }
 
     @Override
-    public boolean existAny(K[] keys, long timeout) {
-        ensureOpen();
-        var jfr = new SpaceEvent("existAny:tim", Integer.toString(keys != null ? keys.length : 0));
-        jfr.begin();
-        try {
-            long deadline = System.nanoTime() + timeout * ONE_MILLION;
-            long pollInterval = 10 * ONE_MILLION;
-
-            while (true) {
-                for (K key : keys) {
-                    if (rdp(key) != null)
-                        return true;
-                }
-
-                long remaining = deadline - System.nanoTime();
-                if (remaining <= 0)
-                    return false;
-
-                LockSupport.parkNanos(Math.min(pollInterval, remaining));
-            }
-        } finally {
-            jfr.commit();
-        }
-    }
-
-    @Override
     public void run() {
-        // Scheduler ticks may race with close(); treat closed as a no-op.
-        if (closed.get())
-            return;
         try {
             gc();
         } catch (Exception e) {
@@ -427,10 +458,6 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
 
     /** Runs a garbage-collection sweep to remove expired space entries. */
     public void gc() {
-        // Avoid work after close if a scheduled tick slips through.
-        if (closed.get())
-            return;
-
         gc(0);
         if (System.nanoTime() - lastLongGC > GCLONG * ONE_MILLION) {
             gc(1);
@@ -439,7 +466,6 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
     }
 
     private void gc(int generation) {
-        // gc() already guards closed; keep gc(int) lean.
         var jfr = new SpaceEvent("gc", Integer.toString(generation));
         jfr.begin();
 
@@ -497,8 +523,12 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
             Thread.yield();
         }
 
-        if (sl != null && sl.getKeySet().isEmpty()) {
-            sl = null;
+        if (sl != null) {
+            // Same monitor as addListener, so a listener being registered is not dropped.
+            synchronized (this) {
+                if (sl != null && sl.getKeySet().isEmpty())
+                    sl = null;
+            }
         }
 
         jfr.commit();
@@ -506,7 +536,6 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
 
     @Override
     public int size(Object key) {
-        ensureOpen();
         var jfr = new SpaceEvent("size", "" + key);
         jfr.begin();
 
@@ -527,21 +556,23 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
 
     @Override
     public void addListener(Object key, SpaceListener listener) {
-        ensureOpen();
-        getSL().out((K) key, listener);
+        synchronized (this) {
+            getSL().out((K) key, listener);
+        }
     }
 
     @Override
     public void addListener(Object key, SpaceListener listener, long timeout) {
-        ensureOpen();
-        getSL().out((K) key, listener, timeout);
+        synchronized (this) {
+            getSL().out((K) key, listener, timeout);
+        }
     }
 
     @Override
     public void removeListener(Object key, SpaceListener listener) {
-        ensureOpen();
-        if (sl != null) {
-            sl.inp((K) new ObjectTemplate(key, listener));
+        LocalSpace<K, SpaceListener<K,V>> localSl = sl;
+        if (localSl != null) {
+            localSl.inp((K) new ObjectTemplate(key, listener));
         }
     }
 
@@ -549,13 +580,11 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
      * @return true if empty
      */
     public boolean isEmpty() {
-        ensureOpen();
         return entries.isEmpty();
     }
 
     @Override
     public Set<K> getKeySet() {
-        ensureOpen();
         return new HashSet<>(entries.keySet());
     }
 
@@ -563,7 +592,6 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
      * @return space-separated key list
      */
     public String getKeysAsString() {
-        ensureOpen();
         StringBuilder sb = new StringBuilder();
         Object[] keys = entries.keySet().toArray();
         for (int i = 0; i < keys.length; i++) {
@@ -576,7 +604,6 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
 
     @Override
     public void dump(PrintStream p, String indent) {
-        ensureOpen();
         var jfr = new SpaceEvent("dump", "");
         jfr.begin();
 
@@ -612,7 +639,6 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
      * @param value the new value
      */
     public void notifyListeners(Object key, Object value) {
-        ensureOpen();
         var jfr = new SpaceEvent("notify", "" + key);
         jfr.begin();
         LocalSpace<K, SpaceListener<K,V>> localSl = sl;  // Capture volatile read once
@@ -650,7 +676,6 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
      * @return snapshot map of all entries
      */
     public Map getEntries() {
-        ensureOpen();
         Map<K, List> result = new HashMap<>();
         for (var e : entries.entrySet()) {
             KeyEntry entry = e.getValue();
@@ -669,7 +694,6 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
      * @param entries the entries map to load into this space
      */
     public void setEntries(Map entries) {
-        ensureOpen();
         this.entries.clear();
         for (var e : (Set<Map.Entry>)entries.entrySet()) {
             K key =  (K)e.getKey();
@@ -688,65 +712,50 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
     }
 
     /**
-     * Cancels the periodic GC task so this instance can be garbage-collected.
-     * Safe to call multiple times.
+     * No-op: an LSpace is a transient space and holds no resources that need an explicit release.
+     * Queued entries, listeners and active waits are preserved and the space remains usable.
+     * Lease cleanup stops by itself once the space is no longer reachable.
      */
     @Override
     public void close() {
-        if (!closed.compareAndSet(false, true))
-            return;
-
-        if (gcFuture != null) {
-            gcFuture.cancel(false);
-        }
-        // If sl is an LSpace, allow it to release resources as well.
-        LocalSpace<K, SpaceListener<K,V>> s = sl;
-        if (s instanceof LSpace<?,?>) {
-            ((LSpace<?,?>) s).close();
-        }
-        sl = null;
-        entries.clear();
-        expirables[0].clear();
-        expirables[1].clear();
-        cleanable.clean(); // Eager cleanup
     }
 
     // ========== Blocking (deduplicated) ==========
 
     private V inKey(K key) {
-        return awaitValue(key, entry -> getHead(entry, key, true), NO_TIMEOUT);
+        return awaitValue(key, entry -> getHead(entry, key, true), false, 0L);
     }
 
     private V inKey(K key, long timeout) {
-        return awaitValue(key, entry -> getHead(entry, key, true), timeout);
+        return awaitValue(key, entry -> getHead(entry, key, true), true, timeout);
     }
 
     private V rdKey(K key) {
-        return awaitValue(key, entry -> getHead(entry, key, false), NO_TIMEOUT);
+        return awaitValue(key, entry -> getHead(entry, key, false), false, 0L);
     }
 
     private V rdKey(K key, long timeout) {
-        return awaitValue(key, entry -> getHead(entry, key, false), timeout);
+        return awaitValue(key, entry -> getHead(entry, key, false), true, timeout);
     }
 
     private V inTemplate(Template tmpl) {
         K key = (K) tmpl.getKey();
-        return awaitValue(key, entry -> getObject(entry, key, tmpl, true), NO_TIMEOUT);
+        return awaitValue(key, entry -> getObject(entry, key, tmpl, true), false, 0L);
     }
 
     private V inTemplate(Template tmpl, long timeout) {
         K key = (K) tmpl.getKey();
-        return awaitValue(key, entry -> getObject(entry, key, tmpl, true), timeout);
+        return awaitValue(key, entry -> getObject(entry, key, tmpl, true), true, timeout);
     }
 
     private V rdTemplate(Template tmpl) {
         K key = (K) tmpl.getKey();
-        return awaitValue(key, entry -> getObject(entry, key, tmpl, false), NO_TIMEOUT);
+        return awaitValue(key, entry -> getObject(entry, key, tmpl, false), false, 0L);
     }
 
     private V rdTemplate(Template tmpl, long timeout) {
         K key = (K) tmpl.getKey();
-        return awaitValue(key, entry -> getObject(entry, key, tmpl, false), timeout);
+        return awaitValue(key, entry -> getObject(entry, key, tmpl, false), true, timeout);
     }
 
     // ========== Non-blocking helpers ==========
@@ -882,24 +891,12 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
         return result;
     }
 
-    private void ensureOpen() {
-        if (closed.get())
-            throw new IllegalStateException("LSpace is closed");
-    }
-
     // ========== Listener-space helpers ==========
 
+    /** MUST be called with this space's monitor held. */
     private LocalSpace<K, SpaceListener<K,V>> getSL() {
-        ensureOpen();
-        if (sl == null) {
-            synchronized (this) {
-                ensureOpen();
-                if (sl == null) {
-                    sl = new LSpace<>();
-                    cleaningState.sl = (AutoCloseable) sl;
-                }
-            }
-        }
+        if (sl == null)
+            sl = new LSpace<>();
         return sl;
     }
 
@@ -927,19 +924,22 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
     }
 
     /**
-     * Common blocking wait-loop for rd/in operations (key or template).
+     * Common wait-loop for rd/in operations (key or template).
      *
      * Ensures:
+     * - A timed call with a zero or negative budget makes one immediate check and never waits.
+     * - Positive budgets are honoured up to {@link #MAX_NANOS}, without arithmetic overflow.
+     * - An interrupted wait returns null with the thread's interrupt flag set, timed or not.
      * - No premature null returns due to entry replacement (retries outer loop).
-     * - Timed variants remove empty computeIfAbsent-created entries on timeout/interrupt (postFetchHousekeeping).
+     * - Empty computeIfAbsent-created entries are removed on timeout/interrupt (postFetchHousekeeping).
      * - Does not orphan waiters because postFetchHousekeeping refuses to remove if hasValue waiters exist.
      */
     @SuppressWarnings("unchecked")
-    private V awaitValue(K key, Fetcher fetcher, long timeoutMillis) {
-        ensureOpen();
+    private V awaitValue(K key, Fetcher fetcher, boolean timed, long timeoutMillis) {
+        if (timed && timeoutMillis <= 0)
+            return fetchNow(key, fetcher);
 
-        final boolean timed = timeoutMillis != NO_TIMEOUT;
-        final long deadlineNanos = timed ? System.nanoTime() + timeoutMillis * ONE_MILLION : 0L;
+        final long deadlineNanos = timed ? System.nanoTime() + toNanos(timeoutMillis) : 0L;
 
         for (;;) {
             final KeyEntry entry = entries.computeIfAbsent(key, k -> new KeyEntry());
@@ -956,28 +956,22 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
                         return (V) obj;
                     }
 
-                    if (!timed) {
-                        try {
+                    try {
+                        if (!timed) {
                             entry.hasValue.await();
-                        } catch (InterruptedException ie) {
-                            Thread.currentThread().interrupt();
-                            // Avoid leaking an empty entry created by computeIfAbsent for a waiter that got interrupted.
-                            postFetchHousekeeping(key, entry);
-                            break;
-                        }
-                    } else {
-                        try {
-                            long remaining = entry.hasValue.awaitNanos(deadlineNanos - System.nanoTime());
-                            if (remaining <= 0) {
+                        } else {
+                            long remaining = deadlineNanos - System.nanoTime();
+                            if (remaining <= 0 || entry.hasValue.awaitNanos(remaining) <= 0) {
                                 // Avoid leaking empty entries created by computeIfAbsent when timing out.
                                 postFetchHousekeeping(key, entry);
                                 return null;
                             }
-                        } catch (InterruptedException ie) {
-                            Thread.currentThread().interrupt();
-                            postFetchHousekeeping(key, entry);
-                            return null;
                         }
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        // Avoid leaking an empty entry created by computeIfAbsent for an interrupted waiter.
+                        postFetchHousekeeping(key, entry);
+                        return null;
                     }
 
                     // If someone removed/replaced the entry, restart outer loop to bind to the current entry.
@@ -988,6 +982,25 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
                 entry.lock.unlock();
             }
         } // outer loop
+    }
+
+    /** One immediate check for timed rd/in calls with a zero or negative budget. */
+    @SuppressWarnings("unchecked")
+    private V fetchNow(K key, Fetcher fetcher) {
+        KeyEntry entry = entries.get(key);
+        if (entry == null)
+            return null;
+
+        entry.lock.lock();
+        try {
+            if (entries.get(key) != entry)
+                return null;
+            Object obj = fetcher.fetch(entry);
+            postFetchHousekeeping(key, entry);
+            return (V) obj;
+        } finally {
+            entry.lock.unlock();
+        }
     }
 
     /**
@@ -1046,54 +1059,44 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
         }
     }
 
-    private static final class CleaningState implements Runnable {
-        private final ScheduledFuture<?> gcFuture;
-        private final ConcurrentHashMap<?,?> entries;
-        private final Set<?>[] expirables;
+    /**
+     * Periodic lease cleanup. Holds the space weakly so the executor does not keep it alive.
+     */
+    private static final class GCTask implements Runnable {
+        private final WeakReference<LSpace<?,?>> ref;
+        volatile ScheduledFuture<?> future;
 
-        // We keep a reference to sl so we can cancel its scheduler too.
-        // This does not introduce a new retention path; it already hangs off the parent space.
-        private volatile AutoCloseable sl; // store as AutoCloseable to avoid generics pain
-
-        private final AtomicBoolean cleaned = new AtomicBoolean(false);
-
-        private CleaningState(ScheduledFuture<?> gcFuture,
-                              ConcurrentHashMap<?,?> entries,
-                              Set<?>[] expirables) {
-            this.gcFuture = gcFuture;
-            this.entries = entries;
-            this.expirables = expirables;
+        private GCTask(LSpace<?,?> space) {
+            this.ref = new WeakReference<>(space);
         }
 
         @Override
         public void run() {
-            if (!cleaned.compareAndSet(false, true))
-                return;
-
-            try {
-                if (gcFuture != null)
-                    gcFuture.cancel(false);
-            } catch (Throwable ignored) { }
-
-            // Best-effort close of the listener space.
-            AutoCloseable s = sl;
-            if (s != null) {
-                try {
-                    s.close();
-                } catch (Throwable ignored) { }
-                sl = null;
+            LSpace<?,?> space = ref.get();
+            if (space != null) {
+                space.run();
+            } else {
+                ScheduledFuture<?> f = future;
+                if (f != null)
+                    f.cancel(false);
             }
+        }
+    }
 
-            try {
-                entries.clear();
-            } catch (Throwable ignored) { }
+    /**
+     * Cleaner action: cancels the periodic task of an unreachable space.
+     * Must not reference the space, or it would never become unreachable.
+     */
+    private static final class GCCancel implements Runnable {
+        private final ScheduledFuture<?> future;
 
-            try {
-                expirables[0].clear();
-            } catch (Throwable ignored) { }
-            try {
-                expirables[1].clear();
-            } catch (Throwable ignored) { }
+        private GCCancel(ScheduledFuture<?> future) {
+            this.future = future;
+        }
+
+        @Override
+        public void run() {
+            future.cancel(false);
         }
     }
 
@@ -1102,6 +1105,10 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
     // =========================
     // Package-private on purpose (same package as tests).
     // These methods are intended strictly for unit tests that validate internal invariants.
+    ScheduledFuture<?> gcFutureForTest() {
+        return gcFuture;
+    }
+
     boolean isExpirableTrackedForTest(K key) {
         synchronized (expLocks[0]) {
             synchronized (expLocks[1]) {

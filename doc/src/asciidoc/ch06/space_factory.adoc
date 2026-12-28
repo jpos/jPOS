@@ -27,21 +27,25 @@ creation or to obtain references to spaces that were previously created.
 ====
 
 
-The previous example returns a reference to the default space, which happens to
-be a TSpace implementation registered with the name +default+. It's the same as
+The previous example returns a reference to the default space, which is an
+LSpace implementation registered with the name +default+. It's the same as
 calling: 
 
 [source,java]
 ----
-   Space sp = SpaceFactory.getSpace("tspace");
+   Space sp = SpaceFactory.getSpace("default");
 ----
 
 ...which is also the same as calling: 
 
 [source,java]
 ----
-   Space sp = SpaceFactory.getSpace("tspace:default");
+   Space sp = SpaceFactory.getSpace("lspace:default");
 ----
+
+A name without a space type, such as +orders+, is a name in the default
++lspace+ type, so +SpaceFactory.getSpace("orders")+ and
++SpaceFactory.getSpace("lspace:orders")+ return the same instance.
 
 SpaceFactory decodes a space name based on the space implementation type,
 followed by an optional name and optional parameter(s):
@@ -51,11 +55,13 @@ followed by an optional name and optional parameter(s):
 [options="header", cols="2,6"]
 |===============
 |Type|Implementation
-|tspace|
-Creates or returns a reference to a previously-created instance of +TSpace+
 |lspace|
 Creates or returns a reference to a previously-created instance of +LSpace+,
-a Loom-optimized space designed for efficient operation with Virtual Threads
+a Loom-optimized space designed for efficient operation with Virtual Threads.
+This is the default type.
+|tspace|
+Creates or returns a reference to a previously-created instance of +TSpace+.
++transient+ is accepted as an alias.
 |jdbm|
 Creates or returns a reference to a previously-created instance of
 +JDBMSpace+. This name accepts an optional
@@ -73,11 +79,31 @@ Returns a reference to a previously-created instance of +SpaceLet+
 ======
 Some components communicate through a **default space** that may change
 over time, so it is very important to +SpaceFactory.getSpace()+ instead
-of instantiating your own. In previous versions, the default space was
-+transient:default+, and now is +tspace:default+ but this may change
-in future versions of jPOS as new Space implementations become available.
+of instantiating your own. The default space was +transient:default+ in
+old versions, then +tspace:default+ up to jPOS 3.0.2, and now is
++lspace:default+. This may change again in future versions of jPOS as new
+Space implementations become available.
 
 By sticking to +SpaceFactory.getSpace()+ jPOS will give you always the
 default space for the version you're using.
+======
+
+[IMPORTANT]
+.Migrating from jPOS 3.0.2 or earlier
+======
+* +SpaceFactory.getSpace()+ and names without a space type (for example
+  +getSpace("orders")+) now return an +LSpace+ where they used to return a
+  +TSpace+. Code that casts the result to +TSpace+ has to use the +Space+ or
+  +LocalSpace+ interfaces instead.
+* +tspace:default+ is still a +TSpace+, but it is **no longer the default
+  space**. A component configured with +tspace:default+ (or +tspace:orders+)
+  does not share entries with one that uses the default space (or +orders+).
+  Components that have to talk to each other must use the same space name, so
+  either drop the +tspace:+ prefix or use it on both sides.
+* To keep using +TSpace+, select it explicitly with +tspace:name+ (or
+  +transient:name+).
+* Calling +close()+ on a transient space, or on any reference obtained from
+  +SpaceFactory+, is a no-op: entries and waiting callers are preserved and the
+  space remains usable.
 ======
 
