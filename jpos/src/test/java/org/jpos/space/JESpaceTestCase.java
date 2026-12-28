@@ -49,8 +49,8 @@ public class JESpaceTestCase {
     JESpace<String,Object> sp;
     @BeforeEach
     public void setUp (TestInfo testInfo, @TempDir Path spaceTestDir) throws IOException {
-        sp = (JESpace<String,Object>)
-            JESpace.getSpace (testInfo.getDisplayName(), spaceTestDir.toString());
+        // Owned by the test, so that tearDown releases the store.
+        sp = new JESpace<> (testInfo.getDisplayName(), spaceTestDir.toString());
         sp.run();
     }
     @AfterEach
