@@ -34,17 +34,31 @@ import java.util.concurrent.ScheduledThreadPoolExecutor;
  *   <li>optional parameter
  *  </ul>
  *
+ * <p>The default scheme is {@code lspace}: {@code getSpace()}, {@code getSpace(null)},
+ * {@code getSpace("")}, {@code getSpace("default")} and {@code getSpace("lspace:default")}
+ * all return the same shared {@link LSpace}, and a bare name such as {@code "orders"} is
+ * the same space as {@code "lspace:orders"}. Up to jPOS 3.0.2 the default scheme was
+ * {@code tspace}. Use an explicit {@code tspace:name} (or {@code transient:name}) URI to
+ * get a {@link TSpace}; note that {@code tspace:default} is no longer the default space,
+ * so components that have to share a space must all use the same URI.
+ *
+ * <p>Spaces returned by this factory are shared references, so callers should not rely on
+ * {@code close()} to release them; for transient spaces it is a no-op.
+ *
  * <p>Examples:
  *
  * <pre>
- *   // default unnamed space (tspace:default)
+ *   // default unnamed space (lspace:default)
  *   Space sp = SpaceFactory.getSpace ();
  *
- *   // transient space named "test"
- *   Space sp = SpaceFactory.getSpace ("transient:test");
- *
- *   // lspace (Loom-optimized) named "test"
+ *   // lspace (Loom-optimized) named "test", same as getSpace ("test")
  *   Space sp = SpaceFactory.getSpace ("lspace:test");
+ *
+ *   // TSpace named "test"
+ *   Space sp = SpaceFactory.getSpace ("tspace:test");
+ *
+ *   // TSpace named "test" (legacy alias of the tspace scheme)
+ *   Space sp = SpaceFactory.getSpace ("transient:test");
  *
  *   // persistent space named "test"
  *   Space sp = SpaceFactory.getSpace ("persistent:test");
@@ -60,9 +74,9 @@ import java.util.concurrent.ScheduledThreadPoolExecutor;
 public class SpaceFactory {
     /** Default constructor; no instance state to initialise. */
     public SpaceFactory() {}
-    /** Scheme constant for transient (in-memory) spaces. */
+    /** Scheme constant for {@link TSpace} transient (in-memory) spaces. */
     public static final String TSPACE     = "tspace";
-    /** Scheme constant for L-space (Loom-optimized) transient spaces. */
+    /** Scheme constant for {@link LSpace} (Loom-optimized) transient spaces; the default scheme. */
     public static final String LSPACE     = "lspace";
     /** Scheme alias for {@link #TSPACE}. */
     public static final String TRANSIENT  = "transient";
@@ -79,18 +93,19 @@ public class SpaceFactory {
     private static ScheduledThreadPoolExecutor gcExecutor = ConcurrentUtil.newScheduledThreadPoolExecutor();
 
     /**
-     * Returns the default transient space (equivalent to {@code tspace:default}).
+     * Returns the default space (equivalent to {@code lspace:default}).
      *
-     * @return the default TransientSpace
+     * @return the shared default space, an {@link LSpace}
      */
     public static Space getSpace () {
-        return getSpace (TSPACE, DEFAULT, null);
+        return getSpace (LSPACE, DEFAULT, null);
     }
 
     /**
      * Resolves a space URI of the form {@code scheme:name[:param]}.
+     * A URI without a scheme is a name in the default {@code lspace} scheme.
      *
-     * @param spaceUri space URI; {@code null} returns the default space
+     * @param spaceUri space URI; {@code null} or empty returns the default space
      * @return Space for given URI or null
      */
     public static Space getSpace (String spaceUri) {
@@ -104,11 +119,11 @@ public class SpaceFactory {
         StringTokenizer st = new StringTokenizer (spaceUri, ":");
         int count = st.countTokens();
         if (count == 0) {
-            scheme = TSPACE;
+            scheme = LSPACE;
             name   = DEFAULT;
         }
         else if (count == 1) {
-            scheme = TSPACE;
+            scheme = LSPACE;
             name   = st.nextToken ();
         }
         else {

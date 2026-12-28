@@ -48,8 +48,8 @@ public class SpaceUtilTest {
         Space sp = SpaceFactory.getSpace("testSpaceUtilSpaceUri");
         SpaceUtil.nextLong(sp, "");
         Object[] result = SpaceUtil.inpAll(sp, "");
-        assertEquals(0, ((TSpace) sp).entries.size(), "(TSpace) sp.entries.size()");
-        assertFalse(((TSpace) sp).entries.containsKey(""), "(TSpace) sp.entries.containsKey(\"\")");
+        assertEquals(0, ((LocalSpace) sp).getKeySet().size(), "sp.getKeySet().size()");
+        assertFalse(((LocalSpace) sp).getKeySet().contains(""), "sp.getKeySet().contains(\"\")");
         assertEquals(1, result.length, "result.length");
         assertEquals(1L, result[0], "result[0]");
     }

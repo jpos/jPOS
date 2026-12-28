@@ -3,7 +3,9 @@
 
 LSpace is a Loom-optimized in-memory Space implementation designed for efficient operation with Java Virtual Threads (Project Loom).
 
-It can be instantiated using the `lspace:xxx` name (e.g., `SpaceFactory.getSpace("lspace:myspace")`).
+It is the default space: it's what you get when you call `SpaceFactory.getSpace()` or use a name without a space type (e.g., `SpaceFactory.getSpace("myspace")`), and it can also be requested explicitly using the `lspace:xxx` name (e.g., `SpaceFactory.getSpace("lspace:myspace")`).
+
+Calling `close()` on an LSpace is a no-op. Expired entries are removed by a periodic task that does not keep the space alive, so an LSpace that is no longer referenced is garbage-collected without any explicit cleanup.
 
 LSpace implements the LocalSpace interface (see <<local_space_interface>>) and provides a drop-in replacement for TSpace with significantly improved performance when using Virtual Threads.
 

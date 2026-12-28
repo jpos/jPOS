@@ -36,7 +36,7 @@ public class SpaceFactoryTest {
 
     @Test
     public void testGetSpace2() throws Throwable {
-	TSpace result = (TSpace) SpaceFactory.getSpace("testString");
+	LSpace result = (LSpace) SpaceFactory.getSpace("testString");
 	assertTrue(result.isEmpty(), "result.isEmpty()");
     }
 

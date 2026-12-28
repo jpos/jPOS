@@ -820,35 +820,19 @@ public class LSpaceTest implements SpaceListener {
         }
     }
     @Test
-    public void testOperationsThrowAfterClose() {
+    public void testCloseIsNoOp() {
         LSpace<String, String> sp = new LSpace<>();
+        sp.out("k", "v");
 
         sp.close();
-
-        // A representative sample of externally visible operations that must fail once closed.
-        assertThrows(IllegalStateException.class, () -> sp.out("k", "v"));
-        assertThrows(IllegalStateException.class, () -> sp.out("k", "v", 1000L));
-        assertThrows(IllegalStateException.class, () -> sp.push("k", "v"));
-        assertThrows(IllegalStateException.class, () -> sp.push("k", "v", 1000L));
-        assertThrows(IllegalStateException.class, () -> sp.put("k", "v"));
-        assertThrows(IllegalStateException.class, () -> sp.put("k", "v", 1000L));
-
-        assertThrows(IllegalStateException.class, () -> sp.rdp("k"));
-        assertThrows(IllegalStateException.class, () -> sp.inp("k"));
-        assertThrows(IllegalStateException.class, () -> sp.in("k"));
-        assertThrows(IllegalStateException.class, () -> sp.in("k", 10L));
-        assertThrows(IllegalStateException.class, () -> sp.rd("k"));
-        assertThrows(IllegalStateException.class, () -> sp.rd("k", 10L));
-        assertThrows(IllegalStateException.class, () -> sp.nrd("k"));
-        assertThrows(IllegalStateException.class, () -> sp.nrd("k", 10L));
-
-        assertThrows(IllegalStateException.class, () -> sp.size("k"));
-        assertThrows(IllegalStateException.class, sp::getKeySet);
-        assertThrows(IllegalStateException.class, sp::isEmpty);
-        assertThrows(IllegalStateException.class, sp::getKeysAsString);
-
-        // Close must be idempotent.
         assertDoesNotThrow(sp::close);
+
+        assertEquals("v", sp.rdp("k"), "close must preserve queued entries");
+        sp.out("k", "w", 1000L);
+        assertEquals(2, sp.size("k"));
+        assertEquals("v", sp.in("k", 10L));
+        assertEquals("w", sp.inp("k"));
+        assertTrue(sp.isEmpty());
     }
 
     /**

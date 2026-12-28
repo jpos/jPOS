@@ -1,9 +1,9 @@
 [[tspace]]
 == TSpace
 
-TSpace replaces the old _TransientSpace_ as the new default in-memory Space used by jPOS components.
+TSpace replaced the old _TransientSpace_ and was the default in-memory Space used by jPOS components up to jPOS 3.0.2. The default is now <<lspace>>.
 
-It's the space you get when you call `SpaceFactory.getSpace()` and can be also instantiated using the `tspace:xxx` name (i.e. `SpaceFactory.getSpace("tspace:myspace")`).
+It can be instantiated using the `tspace:xxx` name (i.e. `SpaceFactory.getSpace("tspace:myspace")`).
 
 TSpace implements the LocalSpace interface (see next <<local_space_interface>>).
 
