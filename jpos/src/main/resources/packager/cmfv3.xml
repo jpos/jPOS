@@ -1224,6 +1224,49 @@
           length="999"
           name="Age Verification Data"
           class="org.jpos.iso.IFB_LLLCHAR" />
+      <isofieldpackager
+          id="76"
+          length="999"
+          name="On-behalf and Security Services"
+          class="org.jpos.iso.IFB_LLLBINARY"
+          emitBitmap="true" bitmapField="0" firstField="1"
+          packager="org.jpos.iso.packager.GenericSubFieldPackager">
+          <isofield
+              id="0"
+              length="8"
+              name="Subfield Bitmap"
+              class="org.jpos.iso.IFB_BITMAP"/>
+          <isofield
+              id="1"
+              length="99"
+              name="On-behalf Service Results"
+              class="org.jpos.iso.IFB_LLCHAR"/>
+          <isofield
+              id="2"
+              length="99"
+              name="On-behalf Services, As Received"
+              class="org.jpos.iso.IFB_LLCHAR"/>
+          <isofield
+              id="3"
+              length="96"
+              name="Security Services Data, Issuer"
+              class="org.jpos.iso.IFB_LLCHAR"/>
+          <isofield
+              id="4"
+              length="96"
+              name="Security Services Data, Acquirer"
+              class="org.jpos.iso.IFB_LLCHAR"/>
+          <isofield
+              id="5"
+              length="99"
+              name="Additional Service Data"
+              class="org.jpos.iso.IFB_LLCHAR"/>
+          <isofield
+              id="6"
+              length="30"
+              name="Additional Processing Information"
+              class="org.jpos.iso.IFB_LLCHAR"/>
+      </isofieldpackager>
       <isofield
           id="78"
           length="255"
