@@ -83,11 +83,12 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
     private static final long NO_TIMEOUT = -1L;         // producers: no lease
 
     /**
-     * Longest span handled with {@link System#nanoTime()} arithmetic (about 146 years).
-     * Deadlines stay within half of the {@code long} range so that differences never overflow.
+     * Longest span measured in one step of {@link System#nanoTime()} arithmetic (about 146 years).
+     * Steps stay within half of the {@code long} range so that differences never overflow;
+     * {@link Deadline} carries whatever part of a lifetime or wait budget exceeds it.
      */
-    private static final long MAX_NANOS = Long.MAX_VALUE / 2;
-    private static final long MAX_MILLIS = MAX_NANOS / ONE_MILLION;
+    static final long MAX_NANOS = Long.MAX_VALUE / 2;
+    static final long MAX_MILLIS = MAX_NANOS / ONE_MILLION;
 
     private final Set<K>[] expirables;
     private long lastLongGC = System.nanoTime();
@@ -119,11 +120,6 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
         this.gcFuture = SpaceFactory.getGCExecutor().scheduleAtFixedRate(task, GCDELAY, GCDELAY, TimeUnit.MILLISECONDS);
         task.future = gcFuture;
         CLEANER.register(this, new GCCancel(gcFuture));
-    }
-
-    /** Converts a positive millisecond span to nanoseconds, saturating at {@link #MAX_NANOS}. */
-    private static long toNanos(long millis) {
-        return millis >= MAX_MILLIS ? MAX_NANOS : millis * ONE_MILLION;
     }
 
     // -------------------------
@@ -175,14 +171,10 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
         enqueueValue("put", key, value, timeout, (ent,v) -> {
             ent.queue.clear();
             ent.queue.addLast(v);
-            ent.hasExpirable = isLeased(timeout);
+            ent.hasExpirable = timeout > 0;
             if (!ent.hasExpirable)
                 unregisterExpirable(key);
         });
-    }
-
-    private static boolean isLeased(long timeout) {
-        return timeout > 0 && timeout <= MAX_MILLIS;
     }
 
     /**
@@ -195,11 +187,10 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
             if (key == null || value == null)
                 throw new NullPointerException("key=" + key + ", value=" + value);
 
-            // Lifetimes beyond MAX_MILLIS cannot expire in practice and are stored unleased.
-            final boolean leased = isLeased(timeout);
+            final boolean leased = timeout > 0;
             Object v = value;
             if (leased)
-                v = new Expirable(value, System.nanoTime() + toNanos(timeout));
+                v = new Expirable(value, new Deadline(System.nanoTime(), timeout));
 
             while (true) {
                 KeyEntry entry = entries.computeIfAbsent(key, k -> new KeyEntry());
@@ -357,7 +348,7 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
         try {
             K k = (K) key;
             final boolean wait = timeout > 0;   // zero or negative: one immediate check
-            final long deadline = wait ? System.nanoTime() + toNanos(timeout) : 0L;
+            final Deadline deadline = wait ? new Deadline(System.nanoTime(), timeout) : null;
 
             while (true) {
                 KeyEntry entry = entries.get(k);
@@ -373,7 +364,7 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
                     }
                     if (!wait)
                         return obj;
-                    long remaining = deadline - System.nanoTime();
+                    long remaining = deadline.remaining(System.nanoTime());
                     if (remaining <= 0)
                         return obj;
 
@@ -412,11 +403,11 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
             if (timeout <= 0)       // zero or negative: one immediate check
                 return false;
 
-            final long deadline = System.nanoTime() + toNanos(timeout);
+            final Deadline deadline = new Deadline(System.nanoTime(), timeout);
             final long pollInterval = 10 * ONE_MILLION;
 
             while (true) {
-                long remaining = deadline - System.nanoTime();
+                long remaining = deadline.remaining(System.nanoTime());
                 if (remaining <= 0)
                     return false;
                 if (Thread.currentThread().isInterrupted())
@@ -928,7 +919,7 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
      *
      * Ensures:
      * - A timed call with a zero or negative budget makes one immediate check and never waits.
-     * - Positive budgets are honoured up to {@link #MAX_NANOS}, without arithmetic overflow.
+     * - Positive budgets are honoured in full, see {@link Deadline}.
      * - An interrupted wait returns null with the thread's interrupt flag set, timed or not.
      * - No premature null returns due to entry replacement (retries outer loop).
      * - Empty computeIfAbsent-created entries are removed on timeout/interrupt (postFetchHousekeeping).
@@ -939,7 +930,7 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
         if (timed && timeoutMillis <= 0)
             return fetchNow(key, fetcher);
 
-        final long deadlineNanos = timed ? System.nanoTime() + toNanos(timeoutMillis) : 0L;
+        final Deadline deadline = timed ? new Deadline(System.nanoTime(), timeoutMillis) : null;
 
         for (;;) {
             final KeyEntry entry = entries.computeIfAbsent(key, k -> new KeyEntry());
@@ -960,12 +951,14 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
                         if (!timed) {
                             entry.hasValue.await();
                         } else {
-                            long remaining = deadlineNanos - System.nanoTime();
-                            if (remaining <= 0 || entry.hasValue.awaitNanos(remaining) <= 0) {
+                            long remaining = deadline.remaining(System.nanoTime());
+                            if (remaining <= 0) {
                                 // Avoid leaking empty entries created by computeIfAbsent when timing out.
                                 postFetchHousekeeping(key, entry);
                                 return null;
                             }
+                            // The loop fetches again and re-reads the deadline after every wake-up.
+                            entry.hasValue.awaitNanos(remaining);
                         }
                     } catch (InterruptedException ie) {
                         Thread.currentThread().interrupt();
@@ -1022,22 +1015,75 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
     }
 
     /**
+     * End of a lifetime or wait budget of any positive length in milliseconds.
+     *
+     * {@link System#nanoTime()} differences are only meaningful within {@link #MAX_NANOS},
+     * so the deadline is kept as the end of a current step of at most that length plus the
+     * milliseconds still owed after it. Each time a step is found to have ended, the next
+     * one is taken from what is owed, and the deadline is reached once nothing is left.
+     * The current time is passed in by the caller.
+     */
+    static final class Deadline implements Serializable {
+        private static final long serialVersionUID = 1L;
+
+        private long stepEnd;   // nanoTime at which the current step ends
+        private long owed;      // milliseconds remaining after the current step
+
+        Deadline(long now, long millis) {
+            long step = Math.min(millis, MAX_MILLIS);
+            this.stepEnd = now + step * ONE_MILLION;
+            this.owed = millis - step;
+        }
+
+        /**
+         * @param now current {@link System#nanoTime()}
+         * @return nanoseconds left in the current step; zero or negative once the deadline is reached
+         */
+        synchronized long remaining(long now) {
+            long remaining = stepEnd - now;
+            while (remaining <= 0 && owed > 0) {
+                long step = Math.min(owed, MAX_MILLIS);
+                stepEnd += step * ONE_MILLION;
+                owed -= step;
+                remaining = stepEnd - now;
+            }
+            return remaining;
+        }
+
+        /** Orders by the time at which the whole deadline is reached. */
+        int compareTo(Deadline other) {
+            long dOwed = this.owed - other.owed;
+            if (dOwed > 4 * MAX_MILLIS)     // larger than any difference between step ends
+                return 1;
+            if (dOwed < -4 * MAX_MILLIS)
+                return -1;
+            long dStep = this.stepEnd - other.stepEnd;
+            long millis = dOwed + dStep / ONE_MILLION;
+            return millis != 0 ? Long.signum(millis) : Long.signum(dStep % ONE_MILLION);
+        }
+    }
+
+    /**
      * Expirable wrapper for values with timeout.
      */
     static class Expirable implements Comparable, Serializable {
         private static final long serialVersionUID = 0xA7F22BF5;
 
         Object value;
-        long expires;
+        final Deadline deadline;
 
-        Expirable(Object value, long expires) {
+        Expirable(Object value, Deadline deadline) {
             super();
             this.value = value;
-            this.expires = expires;
+            this.deadline = deadline;
         }
 
         boolean isExpired() {
-            return (System.nanoTime() - expires) > 0;
+            return isExpired(System.nanoTime());
+        }
+
+        boolean isExpired(long now) {
+            return deadline.remaining(now) <= 0;
         }
 
         @Override
@@ -1054,8 +1100,7 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
 
         @Override
         public int compareTo(Object other) {
-            long diff = this.expires - ((Expirable) other).expires;
-            return diff > 0 ? 1 : diff < 0 ? -1 : 0;
+            return deadline.compareTo(((Expirable) other).deadline);
         }
     }
 
