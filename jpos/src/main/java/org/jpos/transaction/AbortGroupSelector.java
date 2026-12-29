@@ -43,8 +43,9 @@ import java.io.Serializable;
 public interface AbortGroupSelector extends GroupSelector {
     /**
      * Selects the groups to execute in a transaction that is bound to abort.
-     * The selected groups are traversed in abort mode, so only their
-     * {@link AbortParticipant}s are called.
+     * The selected groups are traversed in abort mode: only their
+     * {@link AbortParticipant}s receive {@code prepareForAbort}. A group selector
+     * nested in one of them can still receive its selection callback.
      *
      * @param id transaction id
      * @param context transaction context

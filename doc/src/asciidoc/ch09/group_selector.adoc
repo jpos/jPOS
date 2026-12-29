@@ -168,8 +168,9 @@ needs to route to different groups in each case implements
 
 -------------
 
-The groups returned by +selectForAbort+ are traversed in abort mode, so only
-their +AbortParticipant+ members are called.
+The groups returned by +selectForAbort+ are traversed in abort mode: only
+their +AbortParticipant+ members receive `prepareForAbort`. A group selector
+nested in one of them can still receive its selection callback.
 
 Selecting groups and taking part in the abort are independent. A selector does
 not have to be an +AbortParticipant+ to be asked for cleanup groups, and one
