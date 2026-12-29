@@ -136,7 +136,10 @@ the more robust `je` based spaces (i.e. `je:mytm:/path/to/mytm`).
 When the TransactionManager starts, it checks the persistent space for 
 in-flight transactions from a previous run. If this feature is not being
 used, it is recommended to set `recover` to false (although it doesn't hurt
-to keep it on in most situations).
+to keep it on in most situations). When `recover` is false, the
+TransactionManager does not write the context snapshots, the `PREPARING` and
+`COMMITTING` states, nor the selected groups to the persistent space, which
+saves those writes when the space is file-backed.
 
 * *debug* +
 If true, the TransactionManager logs a small report after each transaction
