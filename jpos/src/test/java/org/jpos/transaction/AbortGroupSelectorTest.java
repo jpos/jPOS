@@ -23,6 +23,7 @@ import org.jpos.core.Configuration;
 import org.jpos.q2.Q2;
 import org.jpos.space.Space;
 import org.jpos.space.SpaceFactory;
+import org.jpos.util.NameRegistrar;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -213,6 +214,39 @@ public class AbortGroupSelectorTest {
                     expected.add("late-cleanup:abort");
                 expected.add("done:abort");
                 assertEquals(expected, aborted, what);
+            }
+        }
+    }
+
+    @Test
+    public void exceptionInSelectOverridesAPendingRetry() throws Exception {
+        for (Class<?> selector : SELECTORS) {
+            for (boolean onAbort : new boolean[] { true, false }) {
+                Context ctx = new Context();
+                ctx.put("sel.vote", PREPARED | RETRY | READONLY);
+                ctx.put("sel.throw", Boolean.TRUE);
+                List<String> trace = run(selector, onAbort, ctx);   // fails if the transaction never ends
+                String what = what(selector, onAbort, trace);
+
+                assertEquals(1, count(trace, "sel:select"), what);
+                assertEquals(0, count(trace, "sel:selectForAbort"), what);
+                assertFalse(trace.contains("after:prepare"), what);
+                assertTrue(trace.contains("done:prepareForAbort"), "the remaining abort-aware participant is visited: " + what);
+
+                List<String> aborted = new ArrayList<>();
+                for (String s : trace)
+                    if (s.endsWith(":abort"))
+                        aborted.add(s);
+                List<String> expected = new ArrayList<>(List.of("first:abort", "sel:abort"));
+                if (onAbort)
+                    expected.add("late-cleanup:abort");
+                expected.add("done:abort");
+                assertEquals(expected, aborted, what);
+
+                // the context was not queued for retry, and the chain ran once
+                TransactionManager tm = NameRegistrar.get(queue(selector, onAbort));
+                assertNull(tm.getPersistentSpace().rdp(TransactionManager.RETRY_QUEUE), what);
+                assertEquals(1, count(trace, "first:prepare"), what);
             }
         }
     }

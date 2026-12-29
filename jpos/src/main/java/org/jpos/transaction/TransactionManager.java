@@ -800,8 +800,12 @@ public class TransactionManager
                         evt.addMessage ("       selector: " + getName(p) + " " + e.getMessage());
                     else 
                         getLog().error ("       selector: " + getName(p) + " " + e.getMessage());
-                    // A failed selection aborts the transaction; the selector is not asked again.
-                    abort = true;
+                    if (!abort) {
+                        // A failed selection aborts the transaction, even if the participant
+                        // asked for a retry; the selector is not asked again.
+                        abort = true;
+                        retry = false;
+                    }
                 } finally {
                     if (metrics != null)
                         metrics.record(getName(p) + "-selector", c.lap());
