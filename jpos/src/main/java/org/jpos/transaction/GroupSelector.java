@@ -24,9 +24,16 @@ import java.io.Serializable;
  * GroupSelector can be implemented by a TransactionParticipant in
  * order to switch the transaction to a new group of participants.
  *
+ * <p>{@link #select(long, Serializable)} is called after the participant's
+ * prepare. It is also called when the transaction is already bound to abort,
+ * unless {@code call-selector-on-abort} is {@code false}; a selector that needs
+ * to tell the two situations apart implements {@link AbortGroupSelector}.
+ * If {@code select} throws, the transaction aborts.</p>
+ *
  * @author apr
  * @since 1.4.7
  * @see TransactionParticipant
+ * @see AbortGroupSelector
  */
 public interface GroupSelector extends TransactionParticipant {
     /**

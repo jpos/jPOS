@@ -1,3 +1,4 @@
+[[group_selector]]
 == GroupSelector
 
 Having a configuration like this: 
@@ -138,3 +139,46 @@ We have found it very useful to have very small participants to perform tasks
 like: Debug the context; introduce Delays (during testing); Open  and Close 
 O/R mapping sessions, etc. 
 
+=== Selecting groups when the transaction aborts
+
+The TransactionManager makes at most one selection call each time it visits a
+selector, and it chooses the call from the state of the transaction once that
+participant's outcome is known. A transaction is _bound to abort_ when this
+participant, or an earlier one, voted `ABORTED`, timed out or failed.
+
+[cols="2,2,2,2", options="header"]
+|===
+|Transaction state |call-selector-on-abort |GroupSelector |AbortGroupSelector
+|Preparing normally |either |`select` |`select`
+|Bound to abort |`true` (default) |`select` |`selectForAbort`
+|Bound to abort |`false` |not called |not called
+|===
+
+A plain +GroupSelector+ cannot tell whether it is being asked for the normal
+route or for what to run in a transaction that is aborting. A selector that
+needs to route to different groups in each case implements
++AbortGroupSelector+:
+
+[source,java]
+-------------
+
+    public interface AbortGroupSelector extends GroupSelector {
+        public String selectForAbort (long id, Serializable context);
+    }
+
+-------------
+
+The groups returned by +selectForAbort+ are traversed in abort mode, so only
+their +AbortParticipant+ members are called.
+
+Selecting groups and taking part in the abort are independent. A selector does
+not have to be an +AbortParticipant+ to be asked for cleanup groups, and one
+that returns `NO_JOIN` can route the transaction without receiving `commit` or
+`abort` itself. The value returned by `prepareForAbort` does not change the
+outcome of the transaction or which selection call is made.
+
+If `select` throws an exception, the failure is logged and the transaction
+aborts: the remaining participants are visited in abort mode, and those that
+had already joined receive `abort`. The failing selector is not asked again,
+but a later selector can still select cleanup groups. Returning `null` or an
+empty string is not a failure; it selects no groups.
