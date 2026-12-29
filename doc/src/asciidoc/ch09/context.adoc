@@ -41,4 +41,10 @@ When using the latter, if +persist == true+, then the object can
 get automatically persisted by the TransactionManager (if configured to
 do so, using the +persistent-space+ property).
 
+Either form replaces the previous value of the key. A value that is not
+persisted (the two-argument form, +persist == false+, or a value that is not
++Serializable+) makes the key transient: if the key had a persisted value, that
+value is dropped and is not part of later snapshots. The same applies to
+entries brought in with +merge+.
+
 

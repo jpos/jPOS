@@ -57,6 +57,10 @@ public class Context implements Externalizable, Loggeable, Cloneable, Pausable, 
 
     /**
      * Puts an Object in the transient Map.
+     * <p>
+     * The key becomes transient: if it had a persistent entry, that entry is
+     * removed, so the value it replaces is not serialized with this Context.
+     * </p>
      * @param key the map key
      * @param value the value to store
      */
@@ -66,6 +70,7 @@ public class Context implements Externalizable, Loggeable, Cloneable, Pausable, 
                 String.format("%s='%s' [%s]", getKeyName(key), value, Caller.info(1))
             );
         }
+        clearPersisted (key);
         getMap().put (key, value);
         synchronized (this) {
             notifyAll();
@@ -73,6 +78,13 @@ public class Context implements Externalizable, Loggeable, Cloneable, Pausable, 
     }
     /**
      * Puts an Object in the transient or persistent Map.
+     * <p>
+     * The value replaces whatever the key held before in both maps. When it is
+     * not stored in the persistent map, because {@code persist} is false or the
+     * value is not {@link Serializable}, the key becomes transient: any
+     * persistent entry it had is removed, so the value it replaces is not
+     * serialized with this Context.
+     * </p>
      * @param key the map key
      * @param value the value to store
      * @param persist true to also store in the persistent map
@@ -85,7 +97,19 @@ public class Context implements Externalizable, Loggeable, Cloneable, Pausable, 
         }
         if (persist && value instanceof Serializable)
             getPMap().put (key, value);
+        else
+            clearPersisted (key);
         getMap().put(key, value);
+    }
+
+    /**
+     * Removes the persistent entry of a key, without creating the persistent map.
+     * @param key the key
+     */
+    private void clearPersisted (Object key) {
+        Map<Object,Object> pm = pmap;
+        if (pm != null)
+            pm.remove (key);
     }
 
     /**
@@ -500,7 +524,9 @@ public class Context implements Externalizable, Loggeable, Cloneable, Pausable, 
      * This method iterates over the entries in the given Context object 'c' and adds or updates
      * the entries in the current Context. If an entry already exists in the current Context,
      * its value will be updated. If an entry is marked as persisted in the given Context object,
-     * it will also be marked as persisted in the current Context.
+     * it will also be marked as persisted in the current Context; otherwise it becomes transient
+     * here too, and any persistent entry the current Context had for that key is removed.
+     * Entries of the current Context whose keys are not in the given one are left untouched.
      * </p>
      *
      * @param c the Context object whose entries should be merged into the current Context
