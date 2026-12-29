@@ -114,6 +114,23 @@ public class ContextTest {
     }
 
     @Test
+    public void testTimedGetOnEmptyContext() {
+        assertNull(new Context().get("key", 10L));
+    }
+
+    @Test
+    public void testTimedGetOnEmptyContextSeesLaterPut() throws Throwable {
+        Context context = new Context();
+        Thread t = new Thread(() -> context.put("key", "value"));
+        t.start();
+        try {
+            assertEquals("value", context.get("key", 20000L));
+        } finally {
+            t.join();
+        }
+    }
+
+    @Test
     public void testGet1() throws Throwable {
         Context context = new Context();
         context.getProfiler();
@@ -171,21 +188,6 @@ public class ContextTest {
         assertEquals("", result, "result");
     }
 
-    @Test
-    public void testGetThrowsNullPointerException() throws Throwable {
-        Context context = new Context();
-        try {
-            context.get("", 49L);
-            fail("Expected NullPointerException to be thrown");
-        } catch (NullPointerException ex) {
-            if (isJavaVersionAtMost(JAVA_14)) {
-                assertNull(ex.getMessage(), "ex.getMessage()");
-            } else {
-                assertEquals("Cannot invoke \"java.util.Map.get(Object)\" because \"this.map\" is null", ex.getMessage(), "ex.getMessage()");
-            }
-        }
-    }
-    
     @Test
     public void testLog1() throws Throwable {
         new Context().log("");

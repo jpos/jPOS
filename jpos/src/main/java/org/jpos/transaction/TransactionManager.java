@@ -315,7 +315,8 @@ public class TransactionManager
             switch (action) {
                 case PREPARED:
                     if (members.size() > 0) {
-                        setState(id, COMMITTING);
+                        if (doRecover)
+                            setState(id, COMMITTING);
                         commit(session, id, context, members, false, evt, prof);
                     }
                     break;
@@ -818,7 +819,8 @@ public class TransactionManager
                     List<TransactionParticipant> participants = new ArrayList();
                     while (st.hasMoreTokens ()) {
                         String grp = st.nextToken();
-                        addGroup (id, grp);
+                        if (doRecover)
+                            addGroup (id, grp);
                         if (evt != null && groups.get(grp) == null) {
                             evt.addMessage ("                 WARNING: group '" + grp + "' not configured");
                             if (abortOnMisconfiguredGroups)

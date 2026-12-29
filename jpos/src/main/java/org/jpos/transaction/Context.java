@@ -380,7 +380,7 @@ public class Context implements Externalizable, Loggeable, Cloneable, Pausable, 
         T obj;
         long now = System.currentTimeMillis();
         long end = now + timeout;
-        while ((obj = (T) map.get (key)) == null &&
+        while ((obj = (T) getMap().get (key)) == null &&
                 (now = System.currentTimeMillis()) < end)
         {
             try {
