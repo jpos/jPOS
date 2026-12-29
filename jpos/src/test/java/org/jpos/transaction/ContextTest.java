@@ -493,6 +493,103 @@ public class ContextTest {
     }
 
     @Test
+    public void transientPutClearsThePersistentEntry() throws Exception {
+        Context ctx = new Context();
+        ctx.put("TIMING", "old", true);
+        ctx.put("OTHER", "kept", true);
+        ctx.put("TIMING", "elapsed");
+
+        assertEquals("elapsed", ctx.getString("TIMING"));
+        assertFalse(ctx.hasPersistedKey("TIMING"));
+        Context restored = Serializer.serializeDeserialize(ctx);
+        assertFalse(restored.hasKey("TIMING"));
+        assertEquals("kept", restored.getString("OTHER"));
+    }
+
+    @Test
+    public void putWithPersistFalseClearsThePersistentEntry() throws Exception {
+        Context ctx = new Context();
+        ctx.put("TIMING", "old", true);
+        ctx.put("OTHER", "kept", true);
+        ctx.put("TIMING", "elapsed", false);
+
+        assertEquals("elapsed", ctx.getString("TIMING"));
+        assertFalse(ctx.hasPersistedKey("TIMING"));
+        Context restored = Serializer.serializeDeserialize(ctx);
+        assertFalse(restored.hasKey("TIMING"));
+        assertEquals("kept", restored.getString("OTHER"));
+    }
+
+    @Test
+    public void persistentPutOfANonSerializableValueClearsThePersistentEntry() throws Exception {
+        Context ctx = new Context();
+        Object live = new Object();
+        ctx.put("TIMING", "old", true);
+        ctx.put("TIMING", live, true);
+
+        assertSame(live, ctx.get("TIMING"));
+        assertFalse(ctx.hasPersistedKey("TIMING"));
+        assertFalse(Serializer.serializeDeserialize(ctx).hasKey("TIMING"));
+    }
+
+    @Test
+    public void persistentPutAfterATransientOneIsSerialized() throws Exception {
+        Context ctx = new Context();
+        ctx.put("TIMING", "old", true);
+        ctx.put("TIMING", "elapsed");
+        ctx.put("TIMING", "final", true);
+
+        assertEquals("final", ctx.getString("TIMING"));
+        assertTrue(ctx.hasPersistedKey("TIMING"));
+        assertEquals("final", Serializer.serializeDeserialize(ctx).getString("TIMING"));
+    }
+
+    @Test
+    public void transientPutOnAContextWithoutPersistentEntries() throws Exception {
+        Context ctx = new Context();
+        ctx.put("TIMING", "elapsed");
+        ctx.put("OTHER", "value", false);
+
+        assertEquals("elapsed", ctx.getString("TIMING"));
+        assertFalse(ctx.hasPersistedKey("TIMING"));
+        assertFalse(Serializer.serializeDeserialize(ctx).hasKeys("TIMING", "OTHER"));
+    }
+
+    @Test
+    public void mergeOfATransientEntryClearsThePersistentEntry() throws Exception {
+        Context parent = new Context();
+        parent.put("TIMING", "old", true);
+        parent.put("UNTOUCHED", "kept", true);
+        parent.put("LIVE", "live");
+        Context incoming = new Context();
+        incoming.put("TIMING", "elapsed");
+
+        parent.merge(incoming);
+
+        assertEquals("elapsed", parent.getString("TIMING"));
+        assertFalse(parent.hasPersistedKey("TIMING"));
+        assertEquals("kept", parent.getString("UNTOUCHED"));
+        assertTrue(parent.hasPersistedKey("UNTOUCHED"));
+        assertEquals("live", parent.getString("LIVE"));
+        Context restored = Serializer.serializeDeserialize(parent);
+        assertFalse(restored.hasKey("TIMING"));
+        assertEquals("kept", restored.getString("UNTOUCHED"));
+    }
+
+    @Test
+    public void mergeOfAPersistentEntryReplacesThePersistentEntry() throws Exception {
+        Context parent = new Context();
+        parent.put("TIMING", "old", true);
+        Context incoming = new Context();
+        incoming.put("TIMING", "new", true);
+
+        parent.merge(incoming);
+
+        assertTrue(parent.hasPersistedKey("TIMING"));
+        assertEquals("new", Serializer.serializeDeserialize(parent).getString("TIMING"));
+    }
+
+    @Test
     public void toAuditEventRoundTripsOpaqueValue() throws Exception {
         Context ctx = new Context();
         ctx.put("STR", "hello");
