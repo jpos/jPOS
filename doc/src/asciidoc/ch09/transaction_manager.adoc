@@ -228,12 +228,21 @@ multiple times and make sure you understand it.
 =====
 
 * *call-selector-on-abort* +
-The transaction manager calls the `prepare` method, and then, if the participant
-implements the `GroupSelector` interface, it calls its `select` method, regardless
-of the result of the `prepare` call. While in practice that's a reasonable and
-useful behavior, it can be argued that technically, the TM shouldn't call `select`
-if the transaction is bound to abort. We have provided this configuration parameter
-that can be set to `false` in order to enable that behavior.
+After preparing a participant that implements the `GroupSelector` interface, the
+transaction manager asks it which groups to run. By default (`true`) it does so
+even when the transaction is bound to abort: a plain `GroupSelector` gets its
+usual `select` call, and an `AbortGroupSelector` gets `selectForAbort` instead,
+so that it can choose cleanup groups (see <<group_selector>>). While in practice
+that's a reasonable and useful behavior, it can be argued that technically, the
+TM shouldn't select groups if the transaction is bound to abort. Set this
+parameter to `false` in order to enable that behavior.
++
+[NOTE]
+=====
+With `false`, no selector is called once the transaction is bound to abort,
+whatever the participant returns. Earlier versions still called `select` on a
+participant whose `prepareForAbort` returned `PREPARED`.
+=====
 
 
 === TransactionStatusListener

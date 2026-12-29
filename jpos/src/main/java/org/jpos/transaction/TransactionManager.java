@@ -784,16 +784,24 @@ public class TransactionManager
             if ((action & NO_JOIN) == 0) {
                 members.add (p);
             }
-            if (p instanceof GroupSelector && ((action & PREPARED) == PREPARED || callSelectorOnAbort)) {
+            // The selection made here depends on the state of the transaction once this
+            // participant's outcome is known, not on the value it returned: when bound to
+            // abort, an AbortGroupSelector is asked for cleanup groups, a plain GroupSelector
+            // gets the usual call, and neither is called if call-selector-on-abort is false.
+            if (p instanceof GroupSelector && (!abort || callSelectorOnAbort)) {
                 String groupName = null;
                 Chronometer c = new Chronometer();
                 try {
-                    groupName = ((GroupSelector)p).select (id, context);
+                    groupName = abort && p instanceof AbortGroupSelector ags ?
+                        ags.selectForAbort (id, context) :
+                        ((GroupSelector)p).select (id, context);
                 } catch (Exception e) {
                     if (evt != null) 
                         evt.addMessage ("       selector: " + getName(p) + " " + e.getMessage());
                     else 
                         getLog().error ("       selector: " + getName(p) + " " + e.getMessage());
+                    // A failed selection aborts the transaction; the selector is not asked again.
+                    abort = true;
                 } finally {
                     if (metrics != null)
                         metrics.record(getName(p) + "-selector", c.lap());
