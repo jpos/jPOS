@@ -109,6 +109,24 @@ public class RecoveryStateWriteTest {
         }
     }
 
+    @Test
+    public void recoveryBoundsAreKeptOnlyWithRecovery() {
+        for (boolean recover : new boolean[] { true, false }) {
+            Context ctx = run(recover);
+            long id = ctx.get("id");
+            Space<String, Object> psp = SpaceFactory.getSpace(psp(recover));
+            Object head = psp.rdp(name(recover) + "." + TransactionManager.HEAD);
+            Object tail = psp.rdp(name(recover) + "." + TransactionManager.TAIL);
+            if (recover) {
+                assertTrue(head instanceof Long h && h > id, "head=" + head + ", id=" + id);
+                assertTrue(tail instanceof Long, "tail=" + tail);
+            } else {
+                assertNull(head, "no head must be written when recover=false");
+                assertNull(tail, "no tail must be written when recover=false");
+            }
+        }
+    }
+
     // ---------- harness ----------
 
     private static Context run(boolean recover) {

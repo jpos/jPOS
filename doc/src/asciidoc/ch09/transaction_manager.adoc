@@ -138,8 +138,15 @@ in-flight transactions from a previous run. If this feature is not being
 used, it is recommended to set `recover` to false (although it doesn't hurt
 to keep it on in most situations). When `recover` is false, the
 TransactionManager does not write the context snapshots, the `PREPARING` and
-`COMMITTING` states, nor the selected groups to the persistent space, which
-saves those writes when the space is file-backed.
+`COMMITTING` states, the selected groups, nor the range of transaction ids in
+use to the persistent space, which saves those writes when the space is
+file-backed. +
+When `recover` is true, the TransactionManager keeps in the persistent space
+the next transaction id and the oldest unfinished one. On start it replays
+every unfinished transaction in that range: those that were committing get
+committed, the rest get aborted, and new transactions continue with ids that
+were never used. Once those values are in the persistent space they take
+precedence over `initial-tail`.
 
 * *debug* +
 If true, the TransactionManager logs a small report after each transaction
