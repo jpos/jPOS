@@ -23,6 +23,17 @@ enum constant, for example:
 <optional>enum:org.example.ContextKeys.SESSION</optional>
 <provides>enum:org.example.ContextKeys.RESPONSE</provides>
 ----
+
+A participant that declares any of the three works on its own Context instead
+of the transaction's: it receives the `requires` and `optional` entries that
+are present, and only the entries listed in `provides` are copied back when
+the callback returns. A participant that declares only `provides` therefore
+starts with an empty Context. Without any declaration the participant gets the
+transaction's Context itself.
+
+If a `requires` key is missing, the transaction aborts and the participant
+is skipped altogether: it receives neither `prepare` (or `prepareForAbort`)
+nor `abort`.
 =====
 
 include::participants/switch.adoc[]
