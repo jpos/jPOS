@@ -596,8 +596,9 @@ public class TransactionManager
      * @param p       participant
      * @param id      transaction identifier
      * @param context serialised transaction context
-     * @return result code from the participant, or {@code ABORTED | NO_JOIN}
-     *         when {@code p} is not an {@link AbortParticipant} or threw
+     * @return result code from the participant; {@code ABORTED} when it threw,
+     *         so that it still joins and receives {@code abort}; or
+     *         {@code ABORTED | NO_JOIN} when {@code p} is not an {@link AbortParticipant}
      */
     protected int prepareForAbort
         (TransactionParticipant p, long id, Serializable context)
@@ -610,6 +611,9 @@ public class TransactionManager
             }
         } catch (Throwable t) {
             logParticipantWarning("PREPARE-FOR-ABORT: " + id, p, t);
+            // The hook started and may hold resources: keep the participant in the
+            // transaction so that it receives abort.
+            return ABORTED;
         } finally {
             getParams(p).timers.prepareForAbortTimer.record (c.elapsed(), TimeUnit.MILLISECONDS);
             if (metrics != null)
@@ -1420,7 +1424,7 @@ public class TransactionManager
     )
     {
         public boolean isConstrained() {
-            return !requires.isEmpty() || !optional.isEmpty();
+            return !requires.isEmpty() || !optional.isEmpty() || !provides.isEmpty();
         }
     }
     private record Timers (
@@ -1508,7 +1512,8 @@ public class TransactionManager
         if (context instanceof Context ctx && pp.isConstrained()) {
             if (!ctx.hasKeys(pp.requires.toArray())) {
                 ctx.log ("missing.requires: '%s'".formatted(ctx.keysNotPresent(pp.requires.toArray())));
-                action = ABORTED;
+                // The participant is not called, so it does not join the transaction either.
+                action = ABORTED | NO_JOIN;
             } else {
                 Context c = ctx.clone(pp.requires.toArray(), pp.optional.toArray());
                 action = preparationFunction.apply(p, id, c);

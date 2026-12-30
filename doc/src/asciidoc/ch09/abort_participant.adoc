@@ -62,5 +62,10 @@ The difference is minimal, calling a dummy `abort()` method that does nothing is
 but the TM still needs to register that it needs to call that participant, and it records histograms, profiler, etc.
 So `NO_JOIN` is a good thing to consider returning.
 
+If `prepareForAbort()` throws, the TransactionManager logs the exception and
+handles it as a plain `ABORTED`: the participant remains joined and its
+`abort()` callback gets called, so that it can release whatever it acquired
+before failing.
+
 
 
