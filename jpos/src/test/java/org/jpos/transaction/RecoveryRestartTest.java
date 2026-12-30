@@ -137,6 +137,38 @@ public class RecoveryRestartTest {
     }
 
     @Test
+    public void boundsStoredWithoutCheckingTheRecordsAreReconciled(@TempDir Path dir) throws Exception {
+        // what is left after a version that stored head = tail = initial-tail over a legacy store
+        jvm(dir, "write", "prepare", "none", "commit", "unchecked");
+        assertEquals(List.of(
+            "recover:42:commit=false:DATA=saved-0:TRANSIENT=null",
+            "abort:42:ACTIVATED=true:DATA=saved-0",
+            "recover:44:commit=true:DATA=saved-2:TRANSIENT=null",
+            "commit:44:ACTIVATED=true:DATA=saved-2",
+            "prepare:45:DATA=saved-0:TRANSIENT=live",
+            "commit:45:ACTIVATED=null:DATA=saved-0",
+            "bounds:head=" + (45 + BLOCK) + ":tail=45"
+        ), jvm(dir, "restart", "none", "bounds"));
+        // the reconciled bounds are relied upon afterwards
+        assertEquals(List.of(
+            "prepare:" + (45 + BLOCK) + ":DATA=saved-0:TRANSIENT=live",
+            "commit:" + (45 + BLOCK) + ":ACTIVATED=null:DATA=saved-0"
+        ), jvm(dir, "restart", "none"));
+    }
+
+    @Test
+    public void keyThatOnlyContainsARecordNameIsNotTakenForARecord(@TempDir Path dir) throws Exception {
+        jvm(dir, "write", "prepare", "decoy", "legacy");
+        assertEquals(List.of(
+            "recover:42:commit=false:DATA=saved-0:TRANSIENT=null",
+            "abort:42:ACTIVATED=true:DATA=saved-0",
+            "prepare:43:DATA=saved-0:TRANSIENT=live",
+            "commit:43:ACTIVATED=null:DATA=saved-0",
+            "bounds:head=" + (43 + BLOCK) + ":tail=43"
+        ), jvm(dir, "restart", "none", "bounds"));
+    }
+
+    @Test
     public void newStoreStartsAtTheInitialTail(@TempDir Path dir) throws Exception {
         assertEquals(List.of(
             "prepare:42:DATA=saved-0:TRANSIENT=live",
@@ -195,9 +227,13 @@ public class RecoveryRestartTest {
      * of ids) and the tail (as of the last time it was stored) found in the store,
      * and {@code legacy} removes them, which leaves the store as a version that did not keep
      * them would have written it (state, context and group records are laid out the same).
+     * {@code unchecked} sets both to the initial tail and removes the marker that says they
+     * were checked against the records, and {@code decoy} adds an unrelated key that has the
+     * name of a record in the middle.
      * </p>
      *
-     * @param args store directory, trace file, then prepare, commit, none, bounds or legacy
+     * @param args store directory, trace file, then prepare, commit, none, bounds, legacy,
+     *             unchecked or decoy
      */
     public static void main(String[] args) throws Exception {
         Path dir = Path.of(args[0]);
@@ -230,6 +266,17 @@ public class RecoveryRestartTest {
             if (args[i].equals("legacy")) {
                 psp.inp(QUEUE + "." + TransactionManager.HEAD);
                 psp.inp(QUEUE + "." + TransactionManager.TAIL);
+                psp.inp(QUEUE + "." + TransactionManager.BOUNDS);
+                continue;
+            }
+            if (args[i].equals("unchecked")) {
+                psp.put(QUEUE + "." + TransactionManager.HEAD, 42L);
+                psp.put(QUEUE + "." + TransactionManager.TAIL, 42L);
+                psp.inp(QUEUE + "." + TransactionManager.BOUNDS);
+                continue;
+            }
+            if (args[i].equals("decoy")) {
+                psp.out("audit " + QUEUE + "." + TransactionManager.STATE + "1042 note", "not a record");
                 continue;
             }
             Context ctx = new Context();

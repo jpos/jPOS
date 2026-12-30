@@ -548,23 +548,36 @@ public class JDBMSpace<K,V> extends TimerTask implements Space<K,V>, PersistentS
     }
     /**
      * Returns a space-separated list of every key currently stored in this space.
+     * A key that contains spaces cannot be told apart in the result; use
+     * {@link #getKeySet()} to get the keys one by one.
      *
      * @return all keys, joined by single-space separators
      */
     public String getKeys () {
         StringBuilder sb = new StringBuilder();
+        for (Object key : getKeySet()) {
+            if (sb.length() > 0)
+                sb.append (' ');
+            sb.append (key.toString());
+        }
+        return sb.toString();
+    }
+    /**
+     * Returns every key currently stored in this space.
+     *
+     * @return a snapshot of the keys, in storage order
+     */
+    public synchronized Set<Object> getKeySet () {
+        Set<Object> keys = new LinkedHashSet<>();
         try {
             FastIterator iter = htree.keys ();
             Object obj;
-            while ( (obj = iter.next()) != null) {
-                if (sb.length() > 0)
-                    sb.append (' ');
-                sb.append (obj.toString());
-            }
+            while ( (obj = iter.next()) != null)
+                keys.add (obj);
         } catch (IOException e) {
             throw new SpaceError (e);
         }
-        return sb.toString();
+        return keys;
     }
     
     private Ref getFirst (Object key, boolean remove) throws IOException {

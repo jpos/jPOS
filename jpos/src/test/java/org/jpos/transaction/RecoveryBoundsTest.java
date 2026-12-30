@@ -64,11 +64,33 @@ public class RecoveryBoundsTest {
     }
 
     @Test
+    public void boundsWithoutTheMarkerAreNotTrusted(@TempDir Path deployDir) throws Exception {
+        String name = "rb-unverified-bounds";
+        Space<String, Object> psp = opaqueSpace(name);
+        psp.out(name + "." + TransactionManager.TAIL, 100L);
+        psp.out(name + "." + TransactionManager.HEAD, 100L);
+        deploy(deployDir, name);
+        Q2 q2 = new Q2(deployDir.toString());
+        q2.start();
+        try {
+            assertTrue(q2.ready(20000L));
+            Context ctx = new Context();
+            ctx.put("queued", true);
+            SpaceFactory.getSpace(SPACE).out(name, ctx);
+            assertNull(ctx.get("id", 500L), "no transaction must be admitted");
+            assertNull(psp.rdp(name + "." + TransactionManager.BOUNDS));
+        } finally {
+            q2.shutdown(true);
+        }
+    }
+
+    @Test
     public void managerStartsOnceTheBoundsAreStored(@TempDir Path deployDir) throws Exception {
         String name = "rb-with-bounds";
         Space<String, Object> psp = opaqueSpace(name);
         psp.out(name + "." + TransactionManager.TAIL, 100L);
         psp.out(name + "." + TransactionManager.HEAD, 100L);
+        psp.out(name + "." + TransactionManager.BOUNDS, 1);
         deploy(deployDir, name);
         Q2 q2 = new Q2(deployDir.toString());
         q2.start();
