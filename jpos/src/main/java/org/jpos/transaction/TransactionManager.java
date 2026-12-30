@@ -81,6 +81,10 @@ public class TransactionManager
     public static final String  STATE      = "$STATE.";
     /** Space-key prefix used to persist a transaction's group execution stack. */
     public static final String  GROUPS     = "$GROUPS.";
+    /** Persistent-space key suffix under which the next transaction id is kept when recovery is enabled. */
+    public static final String  HEAD       = "$HEAD";
+    /** Persistent-space key suffix under which the oldest unfinished transaction id is kept when recovery is enabled. */
+    public static final String  TAIL       = "$TAIL";
     /** Space-key under which retried transactions are queued for re-execution. */
     public static final String  RETRY_QUEUE = "$RETRY_QUEUE";
     /** State marker indicating a transaction is in the prepare phase. */
@@ -154,6 +158,12 @@ public class TransactionManager
         doRecover = cfg.getBoolean ("recover", psp instanceof PersistentSpace);
         tail.set(cfg.getLong ("initial-tail", 1));
         head.set(tail.get());
+        if (doRecover) {
+            // The bounds of the previous run tell which transactions may be in flight
+            // and keep their ids from being handed out again.
+            tail.set(initCounter (TAIL, tail.get()));
+            head.set(Math.max (initCounter (HEAD, tail.get()), tail.get()));
+        }
         groups = new HashMap<>();
         initParticipants (getPersist());
         initStatusListeners (getPersist());
@@ -290,7 +300,7 @@ public class TransactionManager
         evt = null;
         thread.setName (getName() + "-" + session + ":idle");
         int action = -1;
-        id = head.getAndIncrement ();
+        id = nextId ();
         TMEvent tme = new TMEvent(getName(), id);
         Txn txn = new Txn(getName(), id);
 
@@ -571,7 +581,7 @@ public class TransactionManager
         for (TransactionParticipant p :members) {
             ParticipantParams pp = getParams(p);
             if (recover && p instanceof ContextRecovery cr) {
-                context = recover (cr, id, context, pp, true);
+                context = recover (cr, id, context, pp, false);
                 if (evt != null)
                     evt.addMessage (Trace.of("abort-recover", getName(p)));
             }
@@ -1034,11 +1044,53 @@ public class TransactionManager
     protected void checkTail () {
         tailLock.lock();
         try {
+            long previous = tail.get();
             while (tailDone()) {
                 tail.incrementAndGet();
             }
+            if (doRecover && tail.get() != previous)
+                storeCounter (TAIL, tail.get());
         } finally {
             tailLock.unlock();
+        }
+    }
+    /**
+     * Allocates the next transaction id. When recovery is enabled the new head is
+     * stored first, so that a restarted manager knows the id may be in flight and
+     * does not hand it out again.
+     *
+     * @return the id of a new transaction
+     */
+    private long nextId () {
+        if (!doRecover)
+            return head.getAndIncrement ();
+        synchronized (psp) {
+            long id = head.get();
+            storeCounter (HEAD, id + 1);
+            head.set (id + 1);
+            return id;
+        }
+    }
+    /**
+     * Reads a recovery counter from the persistent space, storing {@code defValue}
+     * if it is not there yet.
+     *
+     * @param name     counter name ({@link #HEAD} or {@link #TAIL})
+     * @param defValue value to use, and store, when the counter is absent
+     * @return the counter value
+     */
+    private long initCounter (String name, long defValue) {
+        Object stored = psp.rdp (getName() + "." + name);
+        if (stored instanceof Long l)
+            return l;
+        storeCounter (name, defValue);
+        return defValue;
+    }
+    private void storeCounter (String name, long value) {
+        synchronized (psp) {
+            commitOff (psp);
+            psp.put (getName() + "." + name, value);
+            commitOn (psp);
         }
     }
     /**
@@ -1151,9 +1203,12 @@ public class TransactionManager
             if (tail.get() < head.get()) {
                 getLog().info ("recover - tail=" +tail.get()+", head="+head.get());
             }
+            long previous = tail.get();
             while (tail.get() < head.get()) {
                 recover (tail.getAndIncrement());
             }
+            if (tail.get() != previous)
+                storeCounter (TAIL, tail.get());
         }
     }
     /**
