@@ -1159,15 +1159,15 @@ public class TransactionManager
      *         space cannot list its keys; nothing is written in that case
      */
     private void initBounds () throws ConfigurationException {
-        Long storedTail = readCounter (TAIL);
-        Long storedHead = readCounter (HEAD);
-        long t = storedTail != null ? storedTail : tail.get();
-        long h = storedHead != null ? storedHead : t;
+        Long tailInStore = readCounter (TAIL);
+        Long headInStore = readCounter (HEAD);
+        long t = tailInStore != null ? tailInStore : tail.get();
+        long h = headInStore != null ? headInStore : t;
         boolean checked = BOUNDS_VERSION.equals (psp.rdp (getName() + "." + BOUNDS));
-        if (!checked || storedTail == null || storedHead == null) {
+        if (!checked || tailInStore == null || headInStore == null) {
             long[] range = recordRange ();
             if (range != null) {
-                t = storedTail != null ? Math.min (t, range[0]) : range[0];
+                t = tailInStore != null ? Math.min (t, range[0]) : range[0];
                 h = Math.max (h, range[1] + 1);
                 getLog().info (
                   "recovery bounds rebuilt from the records in the persistent space - tail=" + t + ", head=" + Math.max (h, t)
