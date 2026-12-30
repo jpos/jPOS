@@ -146,7 +146,15 @@ the next transaction id and the oldest unfinished one. On start it replays
 every unfinished transaction in that range: those that were committing get
 committed, the rest get aborted, and new transactions continue with ids that
 were never used. Once those values are in the persistent space they take
-precedence over `initial-tail`.
+precedence over `initial-tail`. +
+A persistent space written by a version that did not keep those two values
+is handled on the first start: the TransactionManager looks for its own
+records in the space, sets the range so that it covers them and replays them.
+This requires a space that can list its keys, such as `jdbm` or `je`. With
+any other kind of space the TransactionManager refuses to start until
+`<name>.$TAIL` (the oldest transaction id that may be unfinished) and
+`<name>.$HEAD` (an id above every one already used) are stored in it as
+`Long` values.
 
 * *debug* +
 If true, the TransactionManager logs a small report after each transaction

@@ -92,6 +92,56 @@ public class RecoveryRestartTest {
         ), jvm(dir, "restart", "none"));
     }
 
+    // ---------- stores written before the manager kept its bounds ----------
+
+    @Test
+    public void legacyCheckpointStoppedInPrepareIsAbortedAndItsIdIsNotReused(@TempDir Path dir) throws Exception {
+        jvm(dir, "write", "prepare", "legacy");
+        assertEquals(List.of(
+            "recover:42:commit=false:DATA=saved-0:TRANSIENT=null",
+            "abort:42:ACTIVATED=true:DATA=saved-0",
+            "prepare:43:DATA=saved-0:TRANSIENT=live",
+            "commit:43:ACTIVATED=null:DATA=saved-0",
+            "bounds:head=44:tail=44"
+        ), jvm(dir, "restart", "none", "bounds"));
+    }
+
+    @Test
+    public void legacyCheckpointStoppedInCommitIsCommittedAndItsIdIsNotReused(@TempDir Path dir) throws Exception {
+        jvm(dir, "write", "commit", "legacy");
+        assertEquals(List.of(
+            "recover:42:commit=true:DATA=saved-0:TRANSIENT=null",
+            "commit:42:ACTIVATED=true:DATA=saved-0",
+            "prepare:43:DATA=saved-0:TRANSIENT=live",
+            "commit:43:ACTIVATED=null:DATA=saved-0",
+            "bounds:head=44:tail=44"
+        ), jvm(dir, "restart", "none", "bounds"));
+    }
+
+    @Test
+    public void legacyStoreWithSeveralUnfinishedTransactions(@TempDir Path dir) throws Exception {
+        // 42 stops in prepare, 43 completes while 42 is unfinished, 44 stops in commit
+        jvm(dir, "write", "prepare", "none", "commit", "legacy");
+        assertEquals(List.of(
+            "recover:42:commit=false:DATA=saved-0:TRANSIENT=null",
+            "abort:42:ACTIVATED=true:DATA=saved-0",
+            "recover:44:commit=true:DATA=saved-2:TRANSIENT=null",
+            "commit:44:ACTIVATED=true:DATA=saved-2",
+            "prepare:45:DATA=saved-0:TRANSIENT=live",
+            "commit:45:ACTIVATED=null:DATA=saved-0",
+            "bounds:head=46:tail=46"
+        ), jvm(dir, "restart", "none", "bounds"));
+    }
+
+    @Test
+    public void newStoreStartsAtTheInitialTail(@TempDir Path dir) throws Exception {
+        assertEquals(List.of(
+            "prepare:42:DATA=saved-0:TRANSIENT=live",
+            "commit:42:ACTIVATED=null:DATA=saved-0",
+            "bounds:head=43:tail=43"
+        ), jvm(dir, "start", "none", "bounds"));
+    }
+
     // ---------- parent side ----------
 
     private static int runs;
@@ -137,8 +187,13 @@ public class RecoveryRestartTest {
      * transaction for each remaining argument and waits until it gets where the argument says:
      * held inside {@code prepare}, held inside {@code commit}, or {@code none} for completed.
      * Finally halts the JVM, with no shutdown of any kind.
+     * <p>
+     * Two arguments queue nothing: {@code bounds} records the head and tail found in the store,
+     * and {@code legacy} removes them, which leaves the store as a version that did not keep
+     * them would have written it (state, context and group records are laid out the same).
+     * </p>
      *
-     * @param args store directory, trace file, then one of prepare, commit or none per transaction
+     * @param args store directory, trace file, then prepare, commit, none, bounds or legacy
      */
     public static void main(String[] args) throws Exception {
         Path dir = Path.of(args[0]);
@@ -160,9 +215,26 @@ public class RecoveryRestartTest {
         if (!q2.ready(30000L))
             Runtime.getRuntime().halt(2);
         Space<String, Context> sp = SpaceFactory.getSpace(SPACE);
+        Space<String, Object> psp = SpaceFactory.getSpace("jdbm:" + QUEUE + ":" + dir.resolve("store"));
+        int queued = 0;
         for (int i = 2; i < args.length; i++) {
+            if (args[i].equals("bounds")) {
+                // the tail is stored right after the last transaction is marked as done
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+                while (System.nanoTime() < deadline && !java.util.Objects.equals(
+                  psp.rdp(QUEUE + "." + TransactionManager.HEAD), psp.rdp(QUEUE + "." + TransactionManager.TAIL)))
+                    Thread.sleep(10);
+                Recorder.record("bounds:head=" + psp.rdp(QUEUE + "." + TransactionManager.HEAD)
+                  + ":tail=" + psp.rdp(QUEUE + "." + TransactionManager.TAIL));
+                continue;
+            }
+            if (args[i].equals("legacy")) {
+                psp.inp(QUEUE + "." + TransactionManager.HEAD);
+                psp.inp(QUEUE + "." + TransactionManager.TAIL);
+                continue;
+            }
             Context ctx = new Context();
-            ctx.put("DATA", "saved-" + (i - 2), true);
+            ctx.put("DATA", "saved-" + queued++, true);
             ctx.put("TRANSIENT", "live");
             ctx.put("HOLD", args[i]);
             sp.out(QUEUE, ctx);

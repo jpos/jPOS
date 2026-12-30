@@ -44,6 +44,8 @@ import java.io.Serializable;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import java.time.Instant;
 import java.time.LocalDateTime;
@@ -158,12 +160,8 @@ public class TransactionManager
         doRecover = cfg.getBoolean ("recover", psp instanceof PersistentSpace);
         tail.set(cfg.getLong ("initial-tail", 1));
         head.set(tail.get());
-        if (doRecover) {
-            // The bounds of the previous run tell which transactions may be in flight
-            // and keep their ids from being handed out again.
-            tail.set(initCounter (TAIL, tail.get()));
-            head.set(Math.max (initCounter (HEAD, tail.get()), tail.get()));
-        }
+        if (doRecover)
+            initBounds ();
         groups = new HashMap<>();
         initParticipants (getPersist());
         initStatusListeners (getPersist());
@@ -1072,19 +1070,96 @@ public class TransactionManager
         }
     }
     /**
-     * Reads a recovery counter from the persistent space, storing {@code defValue}
-     * if it is not there yet.
+     * Reads a recovery counter from the persistent space.
      *
-     * @param name     counter name ({@link #HEAD} or {@link #TAIL})
-     * @param defValue value to use, and store, when the counter is absent
-     * @return the counter value
+     * @param name counter name ({@link #HEAD} or {@link #TAIL})
+     * @return the counter value, or {@code null} if it is not there
      */
-    private long initCounter (String name, long defValue) {
-        Object stored = psp.rdp (getName() + "." + name);
-        if (stored instanceof Long l)
-            return l;
-        storeCounter (name, defValue);
-        return defValue;
+    private Long readCounter (String name) {
+        return psp.rdp (getName() + "." + name) instanceof Long l ? l : null;
+    }
+    /**
+     * Sets head and tail for a manager with recovery enabled.
+     * <p>
+     * The bounds stored by the previous run tell which transactions may be in flight
+     * and keep their ids from being handed out again. When one of them is missing the
+     * store is either new or was written by a version that did not keep them, so the
+     * records of this manager found in the persistent space are used to work out
+     * bounds that cover them all, and those are stored before anything else happens.
+     * </p>
+     *
+     * @throws ConfigurationException if a bound is missing and the persistent space
+     *         cannot list its keys; nothing is written in that case
+     */
+    private void initBounds () throws ConfigurationException {
+        Long storedTail = readCounter (TAIL);
+        Long storedHead = readCounter (HEAD);
+        long t = storedTail != null ? storedTail : tail.get();
+        long h = storedHead != null ? storedHead : t;
+        if (storedTail == null || storedHead == null) {
+            long[] range = recordRange ();
+            if (range != null) {
+                t = storedTail != null ? Math.min (t, range[0]) : range[0];
+                h = Math.max (h, range[1] + 1);
+                getLog().info (
+                  "recovery bounds rebuilt from the records in the persistent space - tail=" + t + ", head=" + Math.max (h, t)
+                );
+            }
+            h = Math.max (h, t);
+            storeCounter (TAIL, t);
+            storeCounter (HEAD, h);
+        }
+        tail.set (t);
+        head.set (Math.max (h, t));
+    }
+    /**
+     * Finds the lowest and highest transaction id for which this manager has a state,
+     * context or groups record in the persistent space.
+     *
+     * @return {@code {lowest, highest}}, or {@code null} if there are no records
+     * @throws ConfigurationException if the persistent space cannot list its keys
+     */
+    private long[] recordRange () throws ConfigurationException {
+        Pattern record = Pattern.compile (
+          Pattern.quote (getName() + ".") + "\\$(?:STATE|CONTEXT|GROUPS)\\.(\\d+)"
+        );
+        long[] range = null;
+        if (psp instanceof LocalSpace<?,?> ls) {
+            for (Object key : ls.getKeySet()) {
+                Matcher m = record.matcher (String.valueOf (key));
+                if (m.matches())
+                    range = widen (range, m.group (1));
+            }
+        } else if (psp instanceof JDBMSpace<?,?> js) {
+            // all the keys in one string, separated by spaces
+            String keys = js.getKeys();
+            Matcher m = record.matcher (keys);
+            while (m.find()) {
+                boolean whole = (m.start() == 0 || keys.charAt (m.start() - 1) == ' ')
+                  && (m.end() == keys.length() || keys.charAt (m.end()) == ' ');
+                if (whole)
+                    range = widen (range, m.group (1));
+            }
+        } else {
+            throw new ConfigurationException (
+              "persistent-space '" + cfg.get ("persistent-space") + "' has no recovery bounds for '" + getName()
+              + "' and cannot list its keys, so it is not possible to tell whether it holds unfinished"
+              + " transactions written by a previous version. Before starting with recover=true, store "
+              + getName() + "." + TAIL + " (the oldest transaction id that may be unfinished) and "
+              + getName() + "." + HEAD + " (an id above every one already used) in it as Long values,"
+              + " or use a persistent space that can list its keys (jdbm, je)."
+            );
+        }
+        return range;
+    }
+    private static long[] widen (long[] range, String id) {
+        try {
+            long l = Long.parseLong (id);
+            return range == null ? new long[] { l, l } :
+              new long[] { Math.min (range[0], l), Math.max (range[1], l) };
+        } catch (NumberFormatException e) {
+            return range; // not one of ours
+        }
     }
     private void storeCounter (String name, long value) {
         synchronized (psp) {
