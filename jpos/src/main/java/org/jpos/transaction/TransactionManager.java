@@ -1764,8 +1764,13 @@ public class TransactionManager
             if (context instanceof Context ctx && pp.isConstrained()) {
                 Context c = ctx.clone(pp.requires.toArray(), pp.optional.toArray());
                 Serializable s = p.recover (id, c, commit);
-                return (s instanceof Context rc) ?
-                  rc.clone (pp.provides.toArray()) : s;
+                if (s instanceof Context rc) {
+                    // Publish the declared outputs and carry the transaction's own
+                    // Context forward, as the commit and abort callbacks do.
+                    ctx.merge (rc.clone (pp.provides.toArray()));
+                    return ctx;
+                }
+                return s;
             } else {
                 return p.recover (id, context, commit);
             }
