@@ -53,6 +53,8 @@ import static org.junit.jupiter.api.Assertions.*;
 public class RecoveryRestartTest {
     private static final String SPACE = "lspace:recovery-restart-test";
     private static final String QUEUE = "recovery-restart";
+    /** Ids are reserved, and the tail is stored, this many at a time. */
+    private static final long BLOCK = TransactionManager.ID_BLOCK;
 
     @Test
     public void transactionStoppedInPrepareIsAbortedOnRestart(@TempDir Path dir) throws Exception {
@@ -76,19 +78,20 @@ public class RecoveryRestartTest {
     public void everyUnfinishedTransactionIsReplayedAndIdsAreNotReused(@TempDir Path dir) throws Exception {
         // 42 stops in prepare, 43 completes while 42 is still unfinished, 44 stops in commit
         jvm(dir, "write", "prepare", "none", "commit");
-        // the restarted manager replays 42 and 44, then takes a new transaction
+        // the restarted manager replays 42 and 44, then takes a new transaction, whose id is
+        // past the block of ids the writer had reserved
         assertEquals(List.of(
             "recover:42:commit=false:DATA=saved-0:TRANSIENT=null",
             "abort:42:ACTIVATED=true:DATA=saved-0",
             "recover:44:commit=true:DATA=saved-2:TRANSIENT=null",
             "commit:44:ACTIVATED=true:DATA=saved-2",
-            "prepare:45:DATA=saved-0:TRANSIENT=live",
-            "commit:45:ACTIVATED=null:DATA=saved-0"
+            "prepare:" + (42 + BLOCK) + ":DATA=saved-0:TRANSIENT=live",
+            "commit:" + (42 + BLOCK) + ":ACTIVATED=null:DATA=saved-0"
         ), jvm(dir, "restart", "none"));
         // nothing is left to replay on the next start
         assertEquals(List.of(
-            "prepare:46:DATA=saved-0:TRANSIENT=live",
-            "commit:46:ACTIVATED=null:DATA=saved-0"
+            "prepare:" + (42 + 2 * BLOCK) + ":DATA=saved-0:TRANSIENT=live",
+            "commit:" + (42 + 2 * BLOCK) + ":ACTIVATED=null:DATA=saved-0"
         ), jvm(dir, "restart", "none"));
     }
 
@@ -102,7 +105,7 @@ public class RecoveryRestartTest {
             "abort:42:ACTIVATED=true:DATA=saved-0",
             "prepare:43:DATA=saved-0:TRANSIENT=live",
             "commit:43:ACTIVATED=null:DATA=saved-0",
-            "bounds:head=44:tail=44"
+            "bounds:head=" + (43 + BLOCK) + ":tail=43"
         ), jvm(dir, "restart", "none", "bounds"));
     }
 
@@ -114,7 +117,7 @@ public class RecoveryRestartTest {
             "commit:42:ACTIVATED=true:DATA=saved-0",
             "prepare:43:DATA=saved-0:TRANSIENT=live",
             "commit:43:ACTIVATED=null:DATA=saved-0",
-            "bounds:head=44:tail=44"
+            "bounds:head=" + (43 + BLOCK) + ":tail=43"
         ), jvm(dir, "restart", "none", "bounds"));
     }
 
@@ -129,7 +132,7 @@ public class RecoveryRestartTest {
             "commit:44:ACTIVATED=true:DATA=saved-2",
             "prepare:45:DATA=saved-0:TRANSIENT=live",
             "commit:45:ACTIVATED=null:DATA=saved-0",
-            "bounds:head=46:tail=46"
+            "bounds:head=" + (45 + BLOCK) + ":tail=45"
         ), jvm(dir, "restart", "none", "bounds"));
     }
 
@@ -138,7 +141,7 @@ public class RecoveryRestartTest {
         assertEquals(List.of(
             "prepare:42:DATA=saved-0:TRANSIENT=live",
             "commit:42:ACTIVATED=null:DATA=saved-0",
-            "bounds:head=43:tail=43"
+            "bounds:head=" + (42 + BLOCK) + ":tail=42"
         ), jvm(dir, "start", "none", "bounds"));
     }
 
@@ -188,7 +191,8 @@ public class RecoveryRestartTest {
      * held inside {@code prepare}, held inside {@code commit}, or {@code none} for completed.
      * Finally halts the JVM, with no shutdown of any kind.
      * <p>
-     * Two arguments queue nothing: {@code bounds} records the head and tail found in the store,
+     * Two arguments queue nothing: {@code bounds} records the head (the end of the reserved block
+     * of ids) and the tail (as of the last time it was stored) found in the store,
      * and {@code legacy} removes them, which leaves the store as a version that did not keep
      * them would have written it (state, context and group records are laid out the same).
      * </p>
@@ -219,11 +223,6 @@ public class RecoveryRestartTest {
         int queued = 0;
         for (int i = 2; i < args.length; i++) {
             if (args[i].equals("bounds")) {
-                // the tail is stored right after the last transaction is marked as done
-                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-                while (System.nanoTime() < deadline && !java.util.Objects.equals(
-                  psp.rdp(QUEUE + "." + TransactionManager.HEAD), psp.rdp(QUEUE + "." + TransactionManager.TAIL)))
-                    Thread.sleep(10);
                 Recorder.record("bounds:head=" + psp.rdp(QUEUE + "." + TransactionManager.HEAD)
                   + ":tail=" + psp.rdp(QUEUE + "." + TransactionManager.TAIL));
                 continue;

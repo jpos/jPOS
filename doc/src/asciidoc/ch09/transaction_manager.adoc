@@ -142,10 +142,13 @@ TransactionManager does not write the context snapshots, the `PREPARING` and
 use to the persistent space, which saves those writes when the space is
 file-backed. +
 When `recover` is true, the TransactionManager keeps in the persistent space
-the next transaction id and the oldest unfinished one. On start it replays
+the range of transaction ids that may be unfinished. On start it replays
 every unfinished transaction in that range: those that were committing get
 committed, the rest get aborted, and new transactions continue with ids that
-were never used. Once those values are in the persistent space they take
+were never used. To keep this cheap, ids are reserved 1000 at a time and the
+range is stored once per 1000 transactions, so after a restart the ids skip
+to the end of the last reserved block. A transaction that finishes leaves
+nothing in the persistent space. Once those values are in the persistent space they take
 precedence over `initial-tail`. +
 A persistent space written by a version that did not keep those two values
 is handled on the first start: the TransactionManager looks for its own

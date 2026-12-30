@@ -49,6 +49,7 @@ import static org.junit.jupiter.api.Assertions.*;
 public class RecoveryStateWriteTest {
     private static final String SPACE = "lspace:recovery-state-write-test";
     private static final String ABSENT = "<absent>";
+    private static final String SAME = "<the transaction's context>";
     private static final String DONE = "DONE";
 
     private static Q2 q2;
@@ -84,9 +85,9 @@ public class RecoveryStateWriteTest {
     public void withRecoveryCommittingIsWrittenBeforeTheFirstCommit() {
         Context ctx = run(true);
         assertEquals(TransactionManager.PREPARING, ctx.get("prepare.state"));
-        assertSame(ctx, ctx.get("prepare.context"));
+        assertEquals(SAME, ctx.get("prepare.context"));
         assertEquals(TransactionManager.COMMITTING, ctx.get("commit.state"));
-        assertSame(ctx, ctx.get("commit.context"));
+        assertEquals(SAME, ctx.get("commit.context"));
         assertEquals("selected", ctx.get("commit.groups"));
         assertEquals("commit", ctx.get("selected"));
     }
@@ -127,6 +128,37 @@ public class RecoveryStateWriteTest {
         }
     }
 
+    @Test
+    public void recoveryBoundsAreStoredOncePerBlockOfIds() {
+        Space<String, Object> psp = SpaceFactory.getSpace(psp(true));
+        String headKey = name(true) + "." + TransactionManager.HEAD;
+        String tailKey = name(true) + "." + TransactionManager.TAIL;
+        long firstId = run(true).<Long>get("id");
+        long head = (Long) psp.rdp(headKey);
+        long tail = (Long) psp.rdp(tailKey);
+        assertTrue(head > firstId && head - firstId <= TransactionManager.ID_BLOCK, "head=" + head + ", id=" + firstId);
+
+        // up to the end of the reserved block nothing is written to either
+        long id = firstId;
+        while (id < head - 1) {
+            id = run(true).<Long>get("id");
+            assertEquals(head, psp.rdp(headKey), "id=" + id);
+        }
+        // the next id is past the block: a new one is reserved before it is used
+        assertEquals(head, run(true).<Long>get("id"));
+        assertEquals(head + TransactionManager.ID_BLOCK, psp.rdp(headKey));
+        // and by now the tail has been stored again, no further than the transactions that finished
+        long newTail = awaitChange(psp, tailKey, tail);
+        assertTrue(newTail >= tail + TransactionManager.ID_BLOCK && newTail <= head + 1, "tail=" + newTail);
+    }
+
+    private static long awaitChange(Space<String, Object> psp, String key, long previous) {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+        while ((Long) psp.rdp(key) == previous && System.nanoTime() < deadline)
+            Thread.yield();
+        return (Long) psp.rdp(key);
+    }
+
     // ---------- harness ----------
 
     private static Context run(boolean recover) {
@@ -152,7 +184,7 @@ public class RecoveryStateWriteTest {
           + " <property name='space' value='" + SPACE + "' />\n"
           + " <property name='persistent-space' value='" + psp(recover) + "' />\n"
           + " <property name='recover' value='" + recover + "' />\n"
-          + " <property name='sessions' value='1' />\n"
+          + " <property name='sessions' value='4' />\n"   // with one, the manager pauses between transactions
           + " <participant class='" + Probe.class.getName() + "'>\n"
           + "  <property name='manager' value='" + name + "' />\n"
           + "  <property name='persistent-space' value='" + psp(recover) + "' />\n"
@@ -196,7 +228,8 @@ public class RecoveryStateWriteTest {
             Object state = psp.rdp(manager + "." + TransactionManager.STATE + id);
             Object snapshot = psp.rdp(manager + "." + TransactionManager.CONTEXT + id);
             ctx.put(callback + ".state", state != null ? state : ABSENT);
-            ctx.put(callback + ".context", snapshot != null ? snapshot : ABSENT);
+            // not the snapshot itself: here it is this very Context, which would then contain itself
+            ctx.put(callback + ".context", snapshot == null ? ABSENT : snapshot == ctx ? SAME : "another context");
             Object groups = psp.rdp(manager + "." + TransactionManager.GROUPS + id);
             ctx.put(callback + ".groups", groups != null ? groups : ABSENT);
         }
