@@ -44,6 +44,8 @@ import java.io.Serializable;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import java.time.Instant;
 import java.time.LocalDateTime;
@@ -85,6 +87,14 @@ public class TransactionManager
     public static final String  HEAD       = "$HEAD";
     /** Persistent-space key suffix under which the oldest unfinished transaction id is kept when recovery is enabled. */
     public static final String  TAIL       = "$TAIL";
+    /**
+     * Persistent-space key suffix of the marker stored once the recovery bounds have been
+     * checked against the records in the space; while it is absent the stored bounds are
+     * not trusted.
+     */
+    public static final String  BOUNDS     = "$BOUNDS";
+    /** Value of the {@link #BOUNDS} marker. */
+    private static final Integer BOUNDS_VERSION = 1;
     /** Space-key under which retried transactions are queued for re-execution. */
     public static final String  RETRY_QUEUE = "$RETRY_QUEUE";
     /** State marker indicating a transaction is in the prepare phase. */
@@ -127,6 +137,19 @@ public class TransactionManager
 
     private final AtomicLong head = new AtomicLong();
     private final AtomicLong tail = new AtomicLong();
+    /**
+     * Transaction ids are reserved in the persistent space in blocks of this size, and the
+     * tail is stored once it has advanced this far, so that the recovery bounds cost a write
+     * every {@code ID_BLOCK} transactions instead of every transaction. After a restart ids
+     * continue from the end of the last reserved block.
+     */
+    static final long ID_BLOCK = 1000;
+    /** Ids handed out to transactions that have not finished; guarded by {@code tailLock}. */
+    private final TreeSet<Long> unfinished = new TreeSet<>();
+    /** First id not covered by the head stored in the persistent space. */
+    private volatile long reservedHead;
+    /** Tail as last stored in the persistent space. */
+    private long storedTail;
 
     private long retryInterval = 5000L;
     private long retryTimeout  = 60000L;
@@ -158,12 +181,8 @@ public class TransactionManager
         doRecover = cfg.getBoolean ("recover", psp instanceof PersistentSpace);
         tail.set(cfg.getLong ("initial-tail", 1));
         head.set(tail.get());
-        if (doRecover) {
-            // The bounds of the previous run tell which transactions may be in flight
-            // and keep their ids from being handed out again.
-            tail.set(initCounter (TAIL, tail.get()));
-            head.set(Math.max (initCounter (HEAD, tail.get()), tail.get()));
-        }
+        if (doRecover)
+            initBounds ();
         groups = new HashMap<>();
         initParticipants (getPersist());
         initStatusListeners (getPersist());
@@ -342,12 +361,12 @@ public class TransactionManager
                 case NO_JOIN:
                     break;
             }
-            snapshot (id, null, DONE);
-            if (id == tail.get()) {
-                checkTail ();
-            } else {
-                purge (id, false);
-            }
+            // A finished transaction leaves no record behind: after a crash it is simply
+            // not there to replay. That it is done only matters to let the tail advance,
+            // which is kept in memory.
+            if (doRecover)
+                purge (id, true);
+            finished (id);
             tps.tick();
         } catch (Throwable t) {
             if (evt == null)
@@ -1038,53 +1057,181 @@ public class TransactionManager
         }
     }
     /**
-     * Advances the persistent {@code tail} pointer past any contiguous
-     * already-DONE transactions, purging their state from the space.
+     * Advances the {@code tail} pointer past any contiguous finished transactions.
+     * With recovery enabled the tail is stored in the persistent space once it is
+     * {@link #ID_BLOCK} ahead of the stored one; a restart that begins at an older
+     * tail only finds that the transactions in between left no record.
      */
     protected void checkTail () {
         tailLock.lock();
         try {
-            long previous = tail.get();
-            while (tailDone()) {
-                tail.incrementAndGet();
-            }
-            if (doRecover && tail.get() != previous)
-                storeCounter (TAIL, tail.get());
+            if (tailDone())
+                tail.set (unfinished.isEmpty() ? head.get() : unfinished.first());
+            if (doRecover && tail.get() - storedTail >= ID_BLOCK)
+                storeTail ();
         } finally {
             tailLock.unlock();
         }
     }
     /**
-     * Allocates the next transaction id. When recovery is enabled the new head is
-     * stored first, so that a restarted manager knows the id may be in flight and
-     * does not hand it out again.
+     * Allocates the next transaction id. When recovery is enabled the id is covered
+     * by the head stored in the persistent space before it is returned, so that a
+     * restarted manager knows it may be in flight and does not hand it out again.
+     * Ids are reserved {@link #ID_BLOCK} at a time.
      *
      * @return the id of a new transaction
      */
     private long nextId () {
-        if (!doRecover)
-            return head.getAndIncrement ();
-        synchronized (psp) {
-            long id = head.get();
-            storeCounter (HEAD, id + 1);
-            head.set (id + 1);
-            return id;
+        long id;
+        tailLock.lock();
+        try {
+            // taken together, so that the tail never gets past an id that is in use
+            id = head.getAndIncrement ();
+            unfinished.add (id);
+        } finally {
+            tailLock.unlock();
         }
+        if (doRecover && id >= reservedHead) {
+            synchronized (head) {
+                if (id >= reservedHead) {
+                    long reserved = id + ID_BLOCK;
+                    storeCounter (HEAD, reserved);
+                    reservedHead = reserved;
+                }
+            }
+        }
+        return id;
     }
     /**
-     * Reads a recovery counter from the persistent space, storing {@code defValue}
-     * if it is not there yet.
+     * Takes note that a transaction has finished and lets the tail advance.
      *
-     * @param name     counter name ({@link #HEAD} or {@link #TAIL})
-     * @param defValue value to use, and store, when the counter is absent
-     * @return the counter value
+     * @param id transaction identifier
      */
-    private long initCounter (String name, long defValue) {
-        Object stored = psp.rdp (getName() + "." + name);
-        if (stored instanceof Long l)
-            return l;
-        storeCounter (name, defValue);
-        return defValue;
+    private void finished (long id) {
+        tailLock.lock();
+        try {
+            unfinished.remove (id);
+        } finally {
+            tailLock.unlock();
+        }
+        checkTail ();
+    }
+    /**
+     * Returns the number of transactions that got an id and have not finished.
+     *
+     * @return ids being tracked
+     */
+    int unfinishedCount () {
+        tailLock.lock();
+        try {
+            return unfinished.size();
+        } finally {
+            tailLock.unlock();
+        }
+    }
+    /** Stores the current tail; callers hold {@code tailLock} or run before the manager admits work. */
+    private void storeTail () {
+        storedTail = tail.get();
+        storeCounter (TAIL, storedTail);
+    }
+    /**
+     * Reads a recovery counter from the persistent space.
+     *
+     * @param name counter name ({@link #HEAD} or {@link #TAIL})
+     * @return the counter value, or {@code null} if it is not there
+     */
+    private Long readCounter (String name) {
+        return psp.rdp (getName() + "." + name) instanceof Long l ? l : null;
+    }
+    /**
+     * Sets head and tail for a manager with recovery enabled.
+     * <p>
+     * The bounds stored by the previous run tell which transactions may be in flight
+     * and keep their ids from being handed out again. They are trusted only if the
+     * {@link #BOUNDS} marker is there too. Otherwise the store is new, or was written by
+     * a version that did not keep bounds, or by one that could store bounds that did not
+     * cover the records already there. In that case the records of this manager found in
+     * the persistent space are used to work out bounds that cover them all, and those
+     * and the marker are stored before anything else happens.
+     * </p>
+     *
+     * @throws ConfigurationException if the bounds cannot be trusted and the persistent
+     *         space cannot list its keys; nothing is written in that case
+     */
+    private void initBounds () throws ConfigurationException {
+        Long tailInStore = readCounter (TAIL);
+        Long headInStore = readCounter (HEAD);
+        long t = tailInStore != null ? tailInStore : tail.get();
+        long h = headInStore != null ? headInStore : t;
+        boolean checked = BOUNDS_VERSION.equals (psp.rdp (getName() + "." + BOUNDS));
+        if (!checked || tailInStore == null || headInStore == null) {
+            long[] range = recordRange ();
+            if (range != null) {
+                t = tailInStore != null ? Math.min (t, range[0]) : range[0];
+                h = Math.max (h, range[1] + 1);
+                getLog().info (
+                  "recovery bounds rebuilt from the records in the persistent space - tail=" + t + ", head=" + Math.max (h, t)
+                );
+            }
+            h = Math.max (h, t);
+            storeCounter (TAIL, t);
+            storeCounter (HEAD, h);
+            // from now on the stored bounds cover every record of this manager
+            synchronized (psp) {
+                commitOff (psp);
+                psp.put (getName() + "." + BOUNDS, BOUNDS_VERSION);
+                commitOn (psp);
+            }
+        }
+        tail.set (t);
+        head.set (Math.max (h, t));
+        storedTail = t;
+        reservedHead = head.get();
+    }
+    /**
+     * Finds the lowest and highest transaction id for which this manager has a state,
+     * context or groups record in the persistent space.
+     *
+     * @return {@code {lowest, highest}}, or {@code null} if there are no records
+     * @throws ConfigurationException if the persistent space cannot list its keys
+     */
+    private long[] recordRange () throws ConfigurationException {
+        Pattern record = Pattern.compile (
+          Pattern.quote (getName() + ".") + "\\$(?:STATE|CONTEXT|GROUPS)\\.(\\d+)"
+        );
+        long[] range = null;
+        Collection<?> keys;
+        if (psp instanceof LocalSpace<?,?> ls) {
+            keys = ls.getKeySet();
+        } else if (psp instanceof JDBMSpace<?,?> js) {
+            keys = js.getKeySet();
+        } else {
+            throw new ConfigurationException (
+              "persistent-space '" + cfg.get ("persistent-space") + "' has no verified recovery bounds for '" + getName()
+              + "' and cannot list its keys, so it is not possible to tell whether it holds unfinished"
+              + " transactions written by a previous version. Before starting with recover=true, store in it "
+              + getName() + "." + TAIL + " (the oldest transaction id that may be unfinished) and "
+              + getName() + "." + HEAD + " (an id above every one already used) as Long values, and "
+              + getName() + "." + BOUNDS + " as the Integer " + BOUNDS_VERSION
+              + "; or use a persistent space that can list its keys (jdbm, je)."
+            );
+        }
+        for (Object key : keys) {
+            // the whole key has to be one of this manager's records
+            Matcher m = record.matcher (String.valueOf (key));
+            if (m.matches())
+                range = widen (range, m.group (1));
+        }
+        return range;
+    }
+    private static long[] widen (long[] range, String id) {
+        try {
+            long l = Long.parseLong (id);
+            return range == null ? new long[] { l, l } :
+              new long[] { Math.min (range[0], l), Math.max (range[1], l) };
+        } catch (NumberFormatException e) {
+            return range; // not one of ours
+        }
     }
     private void storeCounter (String name, long value) {
         synchronized (psp) {
@@ -1094,18 +1241,17 @@ public class TransactionManager
         }
     }
     /**
-     * Returns whether the transaction at {@code tail} is already DONE; when
-     * {@code true}, removes its persistent state.
+     * Returns whether the transaction at {@code tail} has finished.
      *
      * @return {@code true} when the tail transaction has reached terminal state
      */
     protected boolean tailDone () {
-        String stateKey = getKey(STATE, tail.get());
-        if (DONE.equals (psp.rdp (stateKey))) {
-            purge (tail.get(), true);
-            return true;
+        tailLock.lock();
+        try {
+            return tail.get() < head.get() && !unfinished.contains (tail.get());
+        } finally {
+            tailLock.unlock();
         }
-        return false;
     }
     /**
      * Snapshots the context for transaction {@code id} without changing its state.
@@ -1203,12 +1349,11 @@ public class TransactionManager
             if (tail.get() < head.get()) {
                 getLog().info ("recover - tail=" +tail.get()+", head="+head.get());
             }
-            long previous = tail.get();
             while (tail.get() < head.get()) {
                 recover (tail.getAndIncrement());
             }
-            if (tail.get() != previous)
-                storeCounter (TAIL, tail.get());
+            if (tail.get() != storedTail)
+                storeTail ();
         }
     }
     /**
@@ -1218,6 +1363,10 @@ public class TransactionManager
      * @param id transaction identifier
      */
     protected void recover (long id) {
+        // An id in the stored range that left no record was either finished or never
+        // got to its first checkpoint: there is nothing to replay and nothing to report.
+        if (psp.rdp (getKey (STATE, id)) == null && psp.rdp (getKey (CONTEXT, id)) == null)
+            return;
         LogEvent evt = getLog().createLogEvent ("recover");
         Profiler prof = new Profiler();
         evt.addMessage ("<id>" + id + "</id>");

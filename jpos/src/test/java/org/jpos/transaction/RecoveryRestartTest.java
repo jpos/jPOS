@@ -53,6 +53,8 @@ import static org.junit.jupiter.api.Assertions.*;
 public class RecoveryRestartTest {
     private static final String SPACE = "lspace:recovery-restart-test";
     private static final String QUEUE = "recovery-restart";
+    /** Ids are reserved, and the tail is stored, this many at a time. */
+    private static final long BLOCK = TransactionManager.ID_BLOCK;
 
     @Test
     public void transactionStoppedInPrepareIsAbortedOnRestart(@TempDir Path dir) throws Exception {
@@ -76,20 +78,103 @@ public class RecoveryRestartTest {
     public void everyUnfinishedTransactionIsReplayedAndIdsAreNotReused(@TempDir Path dir) throws Exception {
         // 42 stops in prepare, 43 completes while 42 is still unfinished, 44 stops in commit
         jvm(dir, "write", "prepare", "none", "commit");
-        // the restarted manager replays 42 and 44, then takes a new transaction
+        // the restarted manager replays 42 and 44, then takes a new transaction, whose id is
+        // past the block of ids the writer had reserved
+        assertEquals(List.of(
+            "recover:42:commit=false:DATA=saved-0:TRANSIENT=null",
+            "abort:42:ACTIVATED=true:DATA=saved-0",
+            "recover:44:commit=true:DATA=saved-2:TRANSIENT=null",
+            "commit:44:ACTIVATED=true:DATA=saved-2",
+            "prepare:" + (42 + BLOCK) + ":DATA=saved-0:TRANSIENT=live",
+            "commit:" + (42 + BLOCK) + ":ACTIVATED=null:DATA=saved-0"
+        ), jvm(dir, "restart", "none"));
+        // nothing is left to replay on the next start
+        assertEquals(List.of(
+            "prepare:" + (42 + 2 * BLOCK) + ":DATA=saved-0:TRANSIENT=live",
+            "commit:" + (42 + 2 * BLOCK) + ":ACTIVATED=null:DATA=saved-0"
+        ), jvm(dir, "restart", "none"));
+    }
+
+    // ---------- stores written before the manager kept its bounds ----------
+
+    @Test
+    public void legacyCheckpointStoppedInPrepareIsAbortedAndItsIdIsNotReused(@TempDir Path dir) throws Exception {
+        jvm(dir, "write", "prepare", "legacy");
+        assertEquals(List.of(
+            "recover:42:commit=false:DATA=saved-0:TRANSIENT=null",
+            "abort:42:ACTIVATED=true:DATA=saved-0",
+            "prepare:43:DATA=saved-0:TRANSIENT=live",
+            "commit:43:ACTIVATED=null:DATA=saved-0",
+            "bounds:head=" + (43 + BLOCK) + ":tail=43"
+        ), jvm(dir, "restart", "none", "bounds"));
+    }
+
+    @Test
+    public void legacyCheckpointStoppedInCommitIsCommittedAndItsIdIsNotReused(@TempDir Path dir) throws Exception {
+        jvm(dir, "write", "commit", "legacy");
+        assertEquals(List.of(
+            "recover:42:commit=true:DATA=saved-0:TRANSIENT=null",
+            "commit:42:ACTIVATED=true:DATA=saved-0",
+            "prepare:43:DATA=saved-0:TRANSIENT=live",
+            "commit:43:ACTIVATED=null:DATA=saved-0",
+            "bounds:head=" + (43 + BLOCK) + ":tail=43"
+        ), jvm(dir, "restart", "none", "bounds"));
+    }
+
+    @Test
+    public void legacyStoreWithSeveralUnfinishedTransactions(@TempDir Path dir) throws Exception {
+        // 42 stops in prepare, 43 completes while 42 is unfinished, 44 stops in commit
+        jvm(dir, "write", "prepare", "none", "commit", "legacy");
         assertEquals(List.of(
             "recover:42:commit=false:DATA=saved-0:TRANSIENT=null",
             "abort:42:ACTIVATED=true:DATA=saved-0",
             "recover:44:commit=true:DATA=saved-2:TRANSIENT=null",
             "commit:44:ACTIVATED=true:DATA=saved-2",
             "prepare:45:DATA=saved-0:TRANSIENT=live",
-            "commit:45:ACTIVATED=null:DATA=saved-0"
-        ), jvm(dir, "restart", "none"));
-        // nothing is left to replay on the next start
+            "commit:45:ACTIVATED=null:DATA=saved-0",
+            "bounds:head=" + (45 + BLOCK) + ":tail=45"
+        ), jvm(dir, "restart", "none", "bounds"));
+    }
+
+    @Test
+    public void boundsStoredWithoutCheckingTheRecordsAreReconciled(@TempDir Path dir) throws Exception {
+        // what is left after a version that stored head = tail = initial-tail over a legacy store
+        jvm(dir, "write", "prepare", "none", "commit", "unchecked");
         assertEquals(List.of(
-            "prepare:46:DATA=saved-0:TRANSIENT=live",
-            "commit:46:ACTIVATED=null:DATA=saved-0"
+            "recover:42:commit=false:DATA=saved-0:TRANSIENT=null",
+            "abort:42:ACTIVATED=true:DATA=saved-0",
+            "recover:44:commit=true:DATA=saved-2:TRANSIENT=null",
+            "commit:44:ACTIVATED=true:DATA=saved-2",
+            "prepare:45:DATA=saved-0:TRANSIENT=live",
+            "commit:45:ACTIVATED=null:DATA=saved-0",
+            "bounds:head=" + (45 + BLOCK) + ":tail=45"
+        ), jvm(dir, "restart", "none", "bounds"));
+        // the reconciled bounds are relied upon afterwards
+        assertEquals(List.of(
+            "prepare:" + (45 + BLOCK) + ":DATA=saved-0:TRANSIENT=live",
+            "commit:" + (45 + BLOCK) + ":ACTIVATED=null:DATA=saved-0"
         ), jvm(dir, "restart", "none"));
+    }
+
+    @Test
+    public void keyThatOnlyContainsARecordNameIsNotTakenForARecord(@TempDir Path dir) throws Exception {
+        jvm(dir, "write", "prepare", "decoy", "legacy");
+        assertEquals(List.of(
+            "recover:42:commit=false:DATA=saved-0:TRANSIENT=null",
+            "abort:42:ACTIVATED=true:DATA=saved-0",
+            "prepare:43:DATA=saved-0:TRANSIENT=live",
+            "commit:43:ACTIVATED=null:DATA=saved-0",
+            "bounds:head=" + (43 + BLOCK) + ":tail=43"
+        ), jvm(dir, "restart", "none", "bounds"));
+    }
+
+    @Test
+    public void newStoreStartsAtTheInitialTail(@TempDir Path dir) throws Exception {
+        assertEquals(List.of(
+            "prepare:42:DATA=saved-0:TRANSIENT=live",
+            "commit:42:ACTIVATED=null:DATA=saved-0",
+            "bounds:head=" + (42 + BLOCK) + ":tail=42"
+        ), jvm(dir, "start", "none", "bounds"));
     }
 
     // ---------- parent side ----------
@@ -137,8 +222,18 @@ public class RecoveryRestartTest {
      * transaction for each remaining argument and waits until it gets where the argument says:
      * held inside {@code prepare}, held inside {@code commit}, or {@code none} for completed.
      * Finally halts the JVM, with no shutdown of any kind.
+     * <p>
+     * Two arguments queue nothing: {@code bounds} records the head (the end of the reserved block
+     * of ids) and the tail (as of the last time it was stored) found in the store,
+     * and {@code legacy} removes them, which leaves the store as a version that did not keep
+     * them would have written it (state, context and group records are laid out the same).
+     * {@code unchecked} sets both to the initial tail and removes the marker that says they
+     * were checked against the records, and {@code decoy} adds an unrelated key that has the
+     * name of a record in the middle.
+     * </p>
      *
-     * @param args store directory, trace file, then one of prepare, commit or none per transaction
+     * @param args store directory, trace file, then prepare, commit, none, bounds, legacy,
+     *             unchecked or decoy
      */
     public static void main(String[] args) throws Exception {
         Path dir = Path.of(args[0]);
@@ -160,9 +255,32 @@ public class RecoveryRestartTest {
         if (!q2.ready(30000L))
             Runtime.getRuntime().halt(2);
         Space<String, Context> sp = SpaceFactory.getSpace(SPACE);
+        Space<String, Object> psp = SpaceFactory.getSpace("jdbm:" + QUEUE + ":" + dir.resolve("store"));
+        int queued = 0;
         for (int i = 2; i < args.length; i++) {
+            if (args[i].equals("bounds")) {
+                Recorder.record("bounds:head=" + psp.rdp(QUEUE + "." + TransactionManager.HEAD)
+                  + ":tail=" + psp.rdp(QUEUE + "." + TransactionManager.TAIL));
+                continue;
+            }
+            if (args[i].equals("legacy")) {
+                psp.inp(QUEUE + "." + TransactionManager.HEAD);
+                psp.inp(QUEUE + "." + TransactionManager.TAIL);
+                psp.inp(QUEUE + "." + TransactionManager.BOUNDS);
+                continue;
+            }
+            if (args[i].equals("unchecked")) {
+                psp.put(QUEUE + "." + TransactionManager.HEAD, 42L);
+                psp.put(QUEUE + "." + TransactionManager.TAIL, 42L);
+                psp.inp(QUEUE + "." + TransactionManager.BOUNDS);
+                continue;
+            }
+            if (args[i].equals("decoy")) {
+                psp.out("audit " + QUEUE + "." + TransactionManager.STATE + "1042 note", "not a record");
+                continue;
+            }
             Context ctx = new Context();
-            ctx.put("DATA", "saved-" + (i - 2), true);
+            ctx.put("DATA", "saved-" + queued++, true);
             ctx.put("TRANSIENT", "live");
             ctx.put("HOLD", args[i]);
             sp.out(QUEUE, ctx);

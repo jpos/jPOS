@@ -142,11 +142,24 @@ TransactionManager does not write the context snapshots, the `PREPARING` and
 use to the persistent space, which saves those writes when the space is
 file-backed. +
 When `recover` is true, the TransactionManager keeps in the persistent space
-the next transaction id and the oldest unfinished one. On start it replays
+the range of transaction ids that may be unfinished. On start it replays
 every unfinished transaction in that range: those that were committing get
 committed, the rest get aborted, and new transactions continue with ids that
-were never used. Once those values are in the persistent space they take
-precedence over `initial-tail`.
+were never used. To keep this cheap, ids are reserved 1000 at a time and the
+range is stored once per 1000 transactions, so after a restart the ids skip
+to the end of the last reserved block. A transaction that finishes leaves
+nothing in the persistent space. Once those values are in the persistent space they take
+precedence over `initial-tail`. +
+A persistent space written by a version that did not keep that range, or
+that kept it without checking it, is handled on the first start: the
+TransactionManager looks for its own records in the space, sets the range so
+that it covers them, replays them, and stores a marker (`<name>.$BOUNDS`) so
+that later starts rely on the stored range. This requires a space that can
+list its keys, such as `jdbm` or `je`. With any other kind of space the
+TransactionManager refuses to start until `<name>.$TAIL` (the oldest
+transaction id that may be unfinished) and `<name>.$HEAD` (an id above every
+one already used) are stored in it as `Long` values, and `<name>.$BOUNDS` as
+the `Integer` 1.
 
 * *debug* +
 If true, the TransactionManager logs a small report after each transaction
