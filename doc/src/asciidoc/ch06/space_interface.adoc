@@ -109,13 +109,12 @@ A few rules apply:
 * Keep the callback short and do external work (I/O, logging, notifications)
   after +exec+ returns. While it runs, +LSpace+ holds back other callbacks and
   operations on the keys it has used, +JDBMSpace+ holds back every operation,
-  and +JESpace+ holds back other callbacks and every take and +put+.
-* The entries a callback writes are put in place when it commits. On +JESpace+
-  a key that the callback only writes to is not held in the meantime: an
-  ordinary +out+ or +push+ made on that key while the callback runs is not
-  delayed, and its entry is placed as if it had been written just before the
-  callback. +LSpace+ and +JDBMSpace+ make that operation wait until the
-  callback ends.
+  and +JESpace+ holds back other callbacks and every operation that adds or
+  removes entries.
+* The entries a callback writes are put in place when it commits. An ordinary
+  operation that adds or removes entries while the callback runs waits for it
+  (on +LSpace+, if it is on a key the callback has used), so it finds either
+  none of the callback's changes or all of them.
 * An entry written with a positive lifetime starts its lifetime when the
   changes are committed. Zero or a negative lifetime means no expiration.
 * Space listeners are notified, after the commit, about the entries that remain.

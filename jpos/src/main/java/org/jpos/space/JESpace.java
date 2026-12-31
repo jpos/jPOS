@@ -148,6 +148,9 @@ public class JESpace<K,V> extends Log implements LocalSpace<K,V>, PersistentSpac
     public void out (K key, V value, long timeout) {
         requireEntry (key, value);
         requireOutsideExec ();
+        // Shared with takes: an entry is not added while a callback or a replacement is at
+        // work, so that it lands either before all of its changes or after all of them.
+        queueLock.readLock().lock();
         try {
             db (() -> {
                 Transaction txn = dbe.beginTransaction (null, null);
@@ -165,12 +168,15 @@ public class JESpace<K,V> extends Log implements LocalSpace<K,V>, PersistentSpac
             throw e;
         } catch (Exception e) {
             throw new SpaceError (e);
+        } finally {
+            queueLock.readLock().unlock();
         }
         entryAdded (key, value);
     }
     public void push (K key, V value, long timeout) {
         requireEntry (key, value);
         requireOutsideExec ();
+        queueLock.readLock().lock();    // as out does
         try {
             db (() -> {
                 Transaction txn = dbe.beginTransaction (null, null);
@@ -193,6 +199,8 @@ public class JESpace<K,V> extends Log implements LocalSpace<K,V>, PersistentSpac
             throw e;
         } catch (Exception e) {
             throw new SpaceError (e);
+        } finally {
+            queueLock.readLock().unlock();
         }
         entryAdded (key, value);
     }
@@ -210,10 +218,12 @@ public class JESpace<K,V> extends Log implements LocalSpace<K,V>, PersistentSpac
 
     @SuppressWarnings("unchecked")
     public V in (Object key) {
+        requireOutsideExec ();
         return (V) await (key, true, null);
     }
     @SuppressWarnings("unchecked")
     public V in (Object key, long timeout) {
+        requireOutsideExec ();
         if (timeout <= 0L)
             return inp (key);       // zero or negative: one immediate check
         return (V) await (key, true, new LSpace.Deadline (System.nanoTime(), timeout));
@@ -221,10 +231,12 @@ public class JESpace<K,V> extends Log implements LocalSpace<K,V>, PersistentSpac
 
     @SuppressWarnings("unchecked")
     public V rd  (Object key) {
+        requireOutsideExec ();
         return (V) await (key, false, null);
     }
     @SuppressWarnings("unchecked")
     public V rd  (Object key, long timeout) {
+        requireOutsideExec ();
         if (timeout <= 0L)
             return rdp (key);       // zero or negative: one immediate check
         return (V) await (key, false, new LSpace.Deadline (System.nanoTime(), timeout));
@@ -255,7 +267,11 @@ public class JESpace<K,V> extends Log implements LocalSpace<K,V>, PersistentSpac
             }
         }
     }
-    public synchronized void nrd  (Object key) {
+    public void nrd  (Object key) {
+        requireOutsideExec ();
+        awaitAbsence (key);
+    }
+    private synchronized void awaitAbsence (Object key) {
         while (rdp (key) != null) {
             try {
                 this.wait (NRD_RESOLUTION);
@@ -265,7 +281,11 @@ public class JESpace<K,V> extends Log implements LocalSpace<K,V>, PersistentSpac
             }
         }
     }
-    public synchronized V nrd  (Object key, long timeout) {
+    public V nrd  (Object key, long timeout) {
+        requireOutsideExec ();
+        return awaitAbsence (key, timeout);
+    }
+    private synchronized V awaitAbsence (Object key, long timeout) {
         if (timeout <= 0L)
             return rdp (key);       // zero or negative: one immediate check
         LSpace.Deadline deadline = new LSpace.Deadline (System.nanoTime(), timeout);
@@ -297,10 +317,12 @@ public class JESpace<K,V> extends Log implements LocalSpace<K,V>, PersistentSpac
 
     public boolean existAny (Object[] keys) {
         requireKeys (keys);
+        requireOutsideExec ();
         return anyPresent (keys);
     }
     public boolean existAny (Object[] keys, long timeout) {
         requireKeys (keys);
+        requireOutsideExec ();
         if (keys.length == 0)
             return false;
         if (timeout <= 0L)
@@ -345,6 +367,8 @@ public class JESpace<K,V> extends Log implements LocalSpace<K,V>, PersistentSpac
     /**
      * Refuses an operation made on the space itself from inside an exec callback: it would
      * run in a transaction of its own and wait for the locks of the callback that called it.
+     * Entry points that take this space's monitor check first: another thread may hold the
+     * monitor while it waits for the callback to end.
      */
     private void requireOutsideExec () {
         if (queueLock.isWriteLockedByCurrentThread())
@@ -384,11 +408,13 @@ public class JESpace<K,V> extends Log implements LocalSpace<K,V>, PersistentSpac
                 }).run(body);
                 txn.commit();
                 committed = true;
-            } catch (RuntimeException | Error failure) {
+            } catch (Throwable failure) {
+                // Every exceptional exit, whatever its type: a callback written in another JVM
+                // language can throw a checked exception without declaring it. The failure of
+                // the callback or of the commit is what the caller needs to see.
                 if (!committed) {
-                    // the failure of the callback or of the commit is what the caller needs to see
                     try { txn.abort(); }
-                    catch (RuntimeException | Error cleanup) { failure.addSuppressed(cleanup); }
+                    catch (Throwable cleanup) { failure.addSuppressed(cleanup); }
                 }
                 throw failure;
             }
@@ -654,20 +680,30 @@ public class JESpace<K,V> extends Log implements LocalSpace<K,V>, PersistentSpac
             spl.notify (key, value);
     }
 
-    public synchronized void addListener(Object key, SpaceListener listener) {
-        getSL().out (key, listener);
+    public void addListener(Object key, SpaceListener listener) {
+        requireOutsideExec ();
+        synchronized (this) {
+            getSL().out (key, listener);
+        }
     }
 
-    public synchronized void addListener(Object key, SpaceListener listener, long timeout) {
-        getSL().out (key, listener);
+    public void addListener(Object key, SpaceListener listener, long timeout) {
+        requireOutsideExec ();
+        synchronized (this) {
+            getSL().out (key, listener);
+        }
     }
 
-    public synchronized void removeListener(Object key, SpaceListener listener) {
-        if (sl != null)
-            sl.inp (new ObjectTemplate (key, listener));
+    public void removeListener(Object key, SpaceListener listener) {
+        requireOutsideExec ();
+        synchronized (this) {
+            if (sl != null)
+                sl.inp (new ObjectTemplate (key, listener));
+        }
     }
 
     public Set getKeySet() {
+        requireOutsideExec ();
         Set res = new HashSet();
         Transaction txn = null;
         EntityCursor<Ref> cursor = null;
@@ -693,6 +729,7 @@ public class JESpace<K,V> extends Log implements LocalSpace<K,V>, PersistentSpac
     }
 
   public int size(Object key) {
+      requireOutsideExec ();
       Transaction txn = null;
       EntityCursor<Ref> cursor = null;
       try {

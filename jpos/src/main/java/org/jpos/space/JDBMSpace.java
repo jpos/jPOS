@@ -169,9 +169,11 @@ public class JDBMSpace<K,V> extends TimerTask implements Space<K,V>, PersistentS
             }).run(body);
             commit();
             return result;
-        } catch (RuntimeException | Error failure) {
+        } catch (Throwable failure) {
+            // every exceptional exit, whatever its type: a callback written in another JVM
+            // language can throw a checked exception without declaring it
             try { rollback(); }
-            catch (RuntimeException | Error cleanup) { failure.addSuppressed(cleanup); }
+            catch (Throwable cleanup) { failure.addSuppressed(cleanup); }
             throw failure;
         } finally {
             autoCommit = true;

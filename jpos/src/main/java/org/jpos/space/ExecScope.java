@@ -88,7 +88,7 @@ final class ExecScope<K,V> implements SpaceTxn<K,V> {
         boolean wasFailed = failed;
         try {
             return operation.get();
-        } catch (RuntimeException | Error e) {
+        } catch (Throwable e) {
             // a call from outside the scope, or on a scope that had already failed, is not a new failure
             if (!wasFailed && failed && failure == null) failure = e;
             throw e;

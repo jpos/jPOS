@@ -59,6 +59,45 @@ class SpaceExecTest {
             assertEquals("original", sp.rdp("s"));
             assertNull(sp.rdp("other"));
         }
+        @Test void replacementAndConcurrentAppendEndInAPossibleOrder() throws Exception {
+            sp.out("k", "old");
+            var replaced = new CountDownLatch(1);
+            var appended = new CountDownLatch(1);
+            try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+                var producer = executor.submit(() -> {
+                    replaced.await();
+                    sp.out("k", "other");
+                    appended.countDown();
+                    return null;
+                });
+                sp.exec(tx -> {
+                    tx.put("k", "replacement");
+                    replaced.countDown();
+                    // give the append every chance to get in before the callback returns
+                    try { appended.await(500, TimeUnit.MILLISECONDS); }
+                    catch (InterruptedException e) { throw new AssertionError(e); }
+                    return null;
+                });
+                producer.get();
+            }
+            // the append came after the replacement started, so it can only be behind it
+            assertEquals("replacement", sp.inp("k"));
+            assertEquals("other", sp.inp("k"));
+            assertNull(sp.inp("k"));
+        }
+        @Test void checkedExceptionThrownWithoutDeclarationRollsBack() {
+            sp.out("s", "original"); sp.out("d", "old");
+            var failure = new java.io.IOException("undeclared");
+            assertSame(failure, assertThrows(java.io.IOException.class, () -> sp.exec(tx -> {
+                tx.put("d", tx.inp("s"));
+                return SpaceExecTest.<RuntimeException>sneak(failure);
+            })));
+            sp.out("unrelated", "write");        // must not carry the failed callback's changes along
+            assertEquals("original", sp.inp("s"));
+            assertNull(sp.inp("s"));
+            assertEquals("old", sp.inp("d"));
+            assertNull(sp.inp("d"));
+        }
         @Test void scopeIsThreadConfinedAndExpires() {
             SpaceTxn<String,Object> captured = sp.exec(tx -> {
                 try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
@@ -83,6 +122,11 @@ class SpaceExecTest {
             assertEquals("old", sp.inp("q")); assertNull(sp.rdp("q"));
         }
     }
+    @SuppressWarnings("unchecked")
+    static <E extends Throwable> Object sneak(Throwable t) throws E {
+        throw (E) t;
+    }
+
     @Nested class Memory extends Contract {
         Space<String,Object> open() { return new LSpace<>(); }
 
@@ -148,6 +192,49 @@ class SpaceExecTest {
             assertNull(sp.inp("other"));
             sp.out("s", "afterwards");
             assertEquals("afterwards", sp.inp("s"));
+        }
+
+        @Test void noTransactionIsLeftOpenAfterAnyFailure() {
+            var je = (JESpace<String,Object>) sp;
+            sp.out("s", "original");
+            assertThrows(java.io.IOException.class, () -> sp.exec(tx -> {
+                tx.inp("s");
+                return SpaceExecTest.<RuntimeException>sneak(new java.io.IOException("undeclared"));
+            }));
+            assertThrows(StackOverflowError.class, () -> sp.exec(tx -> {
+                tx.inp("s");
+                throw new StackOverflowError();
+            }));
+            assertEquals(0, je.dbe.getTransactionStats(null).getNActive());
+            assertEquals("original", sp.inp("s"));
+        }
+
+        @Test void directCallIsRefusedEvenWhileAnotherThreadWaitsInsideTheSpace() throws Exception {
+            var started = new CountDownLatch(1);
+            try (var executor = Executors.newCachedThreadPool()) {
+                var waiter = new java.util.concurrent.atomic.AtomicReference<Thread>();
+                var taken = executor.submit(() -> {
+                    waiter.set(Thread.currentThread());
+                    started.await();
+                    return sp.in("k", 20000);    // waits, inside the space, for the callback to end
+                });
+                sp.exec(tx -> {
+                    started.countDown();
+                    try {
+                        // until the other thread is parked on the callback's lock
+                        for (Thread t; (t = waiter.get()) == null || t.getState() != Thread.State.WAITING; )
+                            Thread.sleep(5);
+                    } catch (InterruptedException e) { throw new AssertionError(e); }
+                    assertThrows(IllegalStateException.class, () -> sp.rd("k", 100));
+                    assertThrows(IllegalStateException.class, () -> sp.in("k", 100));
+                    assertThrows(IllegalStateException.class, () -> sp.nrd("k", 100));
+                    assertThrows(IllegalStateException.class, () -> sp.nrd("k"));
+                    assertThrows(IllegalStateException.class, () -> sp.existAny(new String[] { "k" }, 100));
+                    tx.out("k", "value");
+                    return null;
+                });
+                assertEquals("value", taken.get(20, TimeUnit.SECONDS));
+            }
         }
 
         @Test void callbackFailureIsReportedAsItIs() {
