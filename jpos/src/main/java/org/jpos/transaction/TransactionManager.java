@@ -1410,17 +1410,25 @@ public class TransactionManager
 
         String contextKey = getKey (CONTEXT, id);
         synchronized (psp) {
-            commitOff (psp);
-            if (context != null)
-                psp.put (contextKey, context);
-            else
-                SpaceUtil.wipe(psp, contextKey);
+            if (status != null && psp instanceof AtomicSpaceUpdates atomic) {
+                var replacements = new LinkedHashMap<String, Object>();
+                if (context != null)
+                    replacements.put(contextKey, context);
+                replacements.put(getKey(STATE, id), status);
+                atomic.updateAtomically(replacements, context == null ? List.of(contextKey) : List.of());
+            } else {
+                commitOff (psp);
+                if (context != null)
+                    psp.put (contextKey, context);
+                else
+                    SpaceUtil.wipe(psp, contextKey);
 
-            if (status != null) {
-                String stateKey  = getKey (STATE, id);
-                psp.put (stateKey, status);
+                if (status != null) {
+                    String stateKey  = getKey (STATE, id);
+                    psp.put (stateKey, status);
+                }
+                commitOn (psp);
             }
-            commitOn (psp);
         }
         jfr.commit();
     }
@@ -1463,6 +1471,11 @@ public class TransactionManager
         String contextKey = getKey (CONTEXT, id);
         String groupsKey  = getKey (GROUPS, id);
         synchronized (psp) {
+            if (psp instanceof AtomicSpaceUpdates atomic) {
+                atomic.updateAtomically(Map.of(), full ? List.of(stateKey, contextKey, groupsKey)
+                                                      : List.of(contextKey, groupsKey));
+                return;
+            }
             commitOff (psp);
             if (full)
                 SpaceUtil.wipe(psp, stateKey);

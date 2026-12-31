@@ -20,6 +20,7 @@ package org.jpos.space;
 
 import java.io.*;
 import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.HashMap;
@@ -57,7 +58,7 @@ import org.jpos.util.Serializer;
  * @param <V> the value type
  */
 @SuppressWarnings("unchecked")
-public class JESpace<K,V> extends Log implements LocalSpace<K,V>, PersistentSpace, Loggeable, Runnable {
+public class JESpace<K,V> extends Log implements LocalSpace<K,V>, AtomicSpaceUpdates, PersistentSpace, Loggeable, Runnable {
     /** BerkeleyDB JE environment instance. */
     Environment dbe = null;
     /** BerkeleyDB JE entity store. */
@@ -346,21 +347,12 @@ public class JESpace<K,V> extends Log implements LocalSpace<K,V>, PersistentSpac
         try {
             db (() -> {
                 Transaction txn = dbe.beginTransaction (null, null);
-                EntityCursor<Ref> cursor = null;
                 try {
-                    cursor = sIndex.subIndex (key.toString()).entities (txn, null);
-                    for (Ref ref = cursor.first (LockMode.RMW); ref != null; ref = cursor.next (LockMode.RMW)) {
-                        cursor.delete();
-                        if (ref.hasExpiration())
-                            gcpIndex.delete (txn, ref.getId());
-                    }
-                    cursor.close(); cursor = null;
+                    clearKey(txn, key.toString());
                     insert (txn, new Ref (key.toString(), value, timeout));
                     txn.commit(); txn = null;
                     return null;
                 } finally {
-                    if (cursor != null)
-                        cursor.close();
                     if (txn != null)
                         txn.abort();
                 }
@@ -374,6 +366,46 @@ public class JESpace<K,V> extends Log implements LocalSpace<K,V>, PersistentSpac
         }
         entryAdded (key, value);
     }
+    private void clearKey(Transaction txn, String key) {
+        try (EntityCursor<Ref> cursor = sIndex.subIndex(key).entities(txn, null)) {
+            for (Ref ref = cursor.first(LockMode.RMW); ref != null; ref = cursor.next(LockMode.RMW)) {
+                cursor.delete();
+                if (ref.hasExpiration())
+                    gcpIndex.delete(txn, ref.getId());
+            }
+        }
+    }
+
+    @Override
+    public void updateAtomically(Map<String, ?> replacements, List<String> removals) {
+        putLock.lock();
+        try {
+            db(() -> {
+                Transaction txn = dbe.beginTransaction(null, null);
+                try {
+                    for (String key : removals)
+                        clearKey(txn, key);
+                    for (var entry : replacements.entrySet()) {
+                        requireEntry(entry.getKey(), entry.getValue());
+                        clearKey(txn, entry.getKey());
+                        insert(txn, new Ref(entry.getKey(), entry.getValue(), 0L));
+                    }
+                    txn.commit();
+                    txn = null;
+                    return null;
+                } finally {
+                    if (txn != null)
+                        txn.abort();
+                }
+            });
+        } catch (Exception e) {
+            throw new SpaceError(e);
+        } finally {
+            putLock.unlock();
+        }
+        replacements.forEach(this::entryAdded);
+    }
+
     /** Removes all existing entries for the key then writes a single entry (head-of-queue replacement).
      * @param key the entry key
      * @param value the new value
