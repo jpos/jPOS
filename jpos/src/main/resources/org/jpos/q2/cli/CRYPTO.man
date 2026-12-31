@@ -1,0 +1,18 @@
+Usage: crypto generate [keyName]
+       crypto encrypt [keyName]
+
+ generate   prints a new AES-256 key (Base64 encoded) and the name of the
+            environment variable where it has to be set. Without keyName,
+            the default key (JPOS_ENCRYPTION_KEY) is used; a key named "db"
+            is read from JPOS_ENCRYPTION_KEY_DB.
+
+ encrypt    prompts for the secret on an interactive terminal (masked, so it
+            never appears on the command line nor in the history) and prints
+            the enc:: entry to paste in the configuration, encrypted with the
+            given key.
+
+ Output format: enc::[keyname:]base64-encoded-ciphertext
+
+ Keys are read from environment variables only, so a key change requires a
+ restart. Encrypted values can be used in configuration files (i.e.
+ db.properties, default.yml) with the enc:: prefix.

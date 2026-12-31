@@ -114,10 +114,11 @@ name is converted to uppercase.
 =====
 
 The jPOS `Environment` has a ServiceLoader based plugin mechanism that support
-`EnvironmentProviders`. jPOS comes with two stock providers:
+`EnvironmentProviders`. jPOS comes with three stock providers:
 
   - `FileEnvironmentProvider` (prefix `file::`).
   - `ObfEnvironmentProvider` (prefix `obf::`).
+  - `CryptoEnvironmentProvider` (prefix `enc::`).
 
 A YAML file (i.e. `cfg/default.yml`) containing an entry like this:
 
@@ -152,6 +153,35 @@ deployments, HSM based EnvironmentProvider should be used instead.
 The `obf` CLI command can be used to create these obfuscated entries.
 =====
 
+Likewise, an encrypted entry like this:
+
+[source,yaml]
+-------------
+db:
+    pass: enc::db:2w20mm7Nkx/d03oLGEgbmXkfPKZ9P9vCzp//1bgAsCD7qTEcj/F2ub5nwtLqHO10
+-------------
+
+is decrypted with AES-256-GCM using the key named `db`, read from the
+`JPOS_ENCRYPTION_KEY_DB` environment variable. An entry with no key name
+(`enc::` followed by the base64 payload) uses the default key, read from
+`JPOS_ENCRYPTION_KEY`. Key names are uppercased, and non-alphanumeric
+characters are replaced by underscores, to build the environment variable name.
+
+[WARNING]
+=========
+Keys are read from environment variables only, and those are immutable within a
+running JVM, so rotating a key requires a restart. A key must be a Base64
+encoded 32-byte AES key.
+=========
+
+[TIP]
+====
+The `crypto generate [keyName]` CLI command prints a new key and the name of the
+environment variable to set. `crypto encrypt [keyName]` prompts for the secret
+(masked, so it stays out of the command line and the history) and prints the
+`enc::` entry to paste into the configuration.
+====
+
 Since version 2.1.7, jPOS supports the `@Config` annotation that pushes configuration properties (String, int, Integer, long, Long) down to classes
 instanciated through QFactory (Qbeans, Transaction Participants, etc.), i.e:
 
@@ -183,4 +213,3 @@ When using multiple environments (i.e. `-Eprod -Enode1`) you can specify
 
 and the system will load the files `myconfig.yml`, `myconfig-prod.yml` and `myconfig-node1.yml`.
 =====
-
