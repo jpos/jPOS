@@ -51,6 +51,7 @@ import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantLock;
 
@@ -133,6 +134,11 @@ public class TransactionManager
     private int threshold;
     private int maxActiveTransactions;
     private final AtomicInteger activeSessions = new AtomicInteger();
+    /** Guards the wait for a free session; see {@link #awaitCapacity()}. */
+    private final Lock capacityLock = new ReentrantLock();
+    private final Condition capacityAvailable = capacityLock.newCondition();
+    /** How long the dispatcher waits for a free session before it reports the heavy load. */
+    private static final long HEAVY_LOAD_NOTICE = 100L;
     private final AtomicInteger pausedSessions = new AtomicInteger();
 
     private final AtomicLong head = new AtomicLong();
@@ -210,6 +216,7 @@ public class TransactionManager
     @Override
     public void stopService () {
         NameRegistrar.unregister(getName());
+        signalCapacity();   // the dispatcher may be waiting for a session, let it see the stop
         if (iisp != isp)
             for (Object o=iisp.inp(queue); o != null; o=iisp.inp(queue))
                 isp.out(queue, o); // push back to replicated space
@@ -278,31 +285,77 @@ public class TransactionManager
     @Override
     public void run () {
         while (running()) {
-            if (heavyLoaded()) {
-                ISOUtil.sleep (100L);
-                getLog().info ("HeavyLoaded - active sessions: " + getActiveSessions());
+            // Nothing is taken from the queue while every session is busy, so that queued
+            // transactions keep their order. This thread is the only one that starts
+            // sessions: once it has seen a free one, it stays free until it is used below.
+            if (heavyLoaded() && !awaitCapacity())
                 continue;
-            }
             Object obj = iisp.in (queue, MAX_WAIT);
             if (obj instanceof Serializable context) {
-                if (getActiveSessions() <= maxSessions) {
-                    if (context instanceof Context ctx)
-                        ctx.log ("active=%d, maxSessions=%d".formatted(getActiveSessions(), maxSessions));
-                    int session = activeSessions.incrementAndGet();
-                    transactionCounter.increment();
-                    executor.execute(() -> {
-                        try {
-                            runTransaction(context, session);
-                        } finally {
-                            activeSessions.decrementAndGet();
-                        }
-                    });
-                }
-                else {
-                    iisp.push(queue, context);  // push it back
-                    ISOUtil.sleep(100L);
-                }
+                if (context instanceof Context ctx)
+                    ctx.log ("active=%d, maxSessions=%d".formatted(getActiveSessions(), maxSessions));
+                int session = activeSessions.incrementAndGet();
+                transactionCounter.increment();
+                executor.execute(() -> {
+                    try {
+                        runTransaction(context, session);
+                    } finally {
+                        releaseSession();
+                    }
+                });
             }
+        }
+    }
+
+    /**
+     * Waits until a session is free.
+     *
+     * The check and the wait are made under {@link #capacityLock}, which
+     * {@link #releaseSession()} takes before it signals, so a session released between the
+     * two is not missed.
+     *
+     * @return true if a session is free; false if the manager is no longer running or the
+     *         wait was interrupted, in which case the caller checks again
+     */
+    private boolean awaitCapacity() {
+        long wait = HEAVY_LOAD_NOTICE;
+        while (running()) {
+            boolean timedOut;
+            capacityLock.lock();
+            try {
+                if (!heavyLoaded())
+                    return true;
+                timedOut = !capacityAvailable.await (wait, TimeUnit.MILLISECONDS);
+            } catch (InterruptedException e) {
+                return false;
+            } finally {
+                capacityLock.unlock();
+            }
+            if (timedOut && wait == HEAVY_LOAD_NOTICE && heavyLoaded()) {
+                // said once per wait, and outside the lock: logging must not hold up
+                // the sessions that are finishing
+                getLog().info ("HeavyLoaded - active sessions: " + getActiveSessions());
+                wait = MAX_WAIT;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Gives back the session of a transaction that has ended, however it ended, and wakes
+     * the dispatcher if that session is the one that brings the manager below its limit.
+     */
+    private void releaseSession() {
+        if (activeSessions.decrementAndGet() == maxSessions - 1)
+            signalCapacity();
+    }
+
+    private void signalCapacity() {
+        capacityLock.lock();
+        try {
+            capacityAvailable.signalAll();
+        } finally {
+            capacityLock.unlock();
         }
     }
 

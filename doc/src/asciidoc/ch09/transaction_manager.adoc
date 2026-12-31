@@ -233,6 +233,13 @@ network glitches), the TransactionManager can temporarily increase the
 number of sessions. This property defines that maximum. It defaults to
 the value set for `sessions`. For obvious reasons, `max-sessions` can't
 be less than `sessions`.
++
+When every session is busy, the transaction manager takes nothing more from its
+queue: the transactions waiting there keep their order, and the next one starts
+as soon as a session is given back. A transaction keeps its session until it has
+finished, including the time it spends paused and its commit or abort phase. If
+no session becomes free within 100 milliseconds, a `HeavyLoaded` message is
+logged, once for that wait.
 
 * *max-active-sessions* +
 When using the TransactionManager _continuations_ feature (where the prepare callback
