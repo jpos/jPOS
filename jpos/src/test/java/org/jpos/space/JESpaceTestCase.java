@@ -58,6 +58,40 @@ public class JESpaceTestCase {
         sp.close();
     }
     @Test
+    void factoryUriSetsDurabilityOnFirstOpen(@TempDir Path dir) throws Exception {
+        String full = "SYNC,WRITE_NO_SYNC,ALL";
+        for (String option : java.util.List.of(
+            "je.txn.durability=WRITE_NO_SYNC",
+            "je.txn.durability=WRITE_NO_SYNC,NO_SYNC,SIMPLE_MAJORITY",
+            "je.txn.durability=" + full,
+            ISOUtil.commaEncode("je.txn.durability=" + full)
+        )) {
+            String name = java.util.UUID.randomUUID().toString();
+            String uri = "je:" + name + ":" + dir.resolve(name) + "," + option + ",lock.timeout=700";
+            try {
+                JESpace<?,?> space = (JESpace<?,?>) SpaceFactory.getSpace(uri);
+                var config = space.dbe.getConfig();
+                String expected = option.contains("ALL") ? full : "WRITE_NO_SYNC,NO_SYNC,SIMPLE_MAJORITY";
+                assertEquals(expected, config.getDurability().toString());
+                assertEquals(700, config.getLockTimeout(java.util.concurrent.TimeUnit.MILLISECONDS));
+            } finally {
+                org.jpos.util.NameRegistrar.unregister(uri);
+                JESpace.releaseForTest(name);
+            }
+        }
+    }
+
+    @Test
+    void invalidDurabilityFailsBeforeCreatingStore(@TempDir Path dir) {
+        for (String policy : java.util.List.of("", "WRONG", "SYNC,,ALL", "SYNC,NO_SYNC,ALL,EXTRA")) {
+            Path store = dir.resolve("invalid");
+            assertThrows(SpaceError.class, () -> SpaceFactory.getSpace(
+                "je:invalid-policy:" + store + ",je.txn.durability=" + policy));
+            assertFalse(java.nio.file.Files.exists(store));
+        }
+    }
+
+    @Test
     public void testSimpleOut() throws Exception {
         Object o = Boolean.TRUE;
         sp.out ("testSimpleOut_Key", o);

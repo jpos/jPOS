@@ -101,8 +101,25 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
         final ReentrantLock lock = new ReentrantLock();
         final Condition hasValue = lock.newCondition();   // signaled when value added
         final Condition isEmpty = lock.newCondition();    // signaled when queue becomes empty (for nrd)
-        final LinkedList<Object> queue = new LinkedList<>();
+        LinkedList<Object> queue = new LinkedList<>();
         volatile boolean hasExpirable = false;
+
+        /**
+         * Locks this entry for an operation made on the space itself.
+         *
+         * An exec callback holds the lock of every key it has used and works on a private
+         * copy of its queue. An operation made on the space from inside the callback would
+         * act on the queue the copy replaces at commit, and be lost, or wait for a change
+         * that only the callback could make; it is refused instead.
+         */
+        void lockOutsideExec() {
+            lock.lock();
+            if (lock.getHoldCount() > 1) {
+                lock.unlock();
+                throw new IllegalStateException(
+                  "key is in use by the exec callback running on this thread; use the SpaceTxn view");
+            }
+        }
     }
 
 
@@ -133,6 +150,84 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
         return "" + keyOrTemplate;
     }
 
+
+    // Only exec callbacks acquire several entry locks. They run one at a time, to avoid lock-order cycles.
+    private final Object execSerial = new Object();
+
+
+    @Override
+    public <R> R exec(java.util.function.Function<SpaceTxn<K,V>,R> body) {
+        ExecScope.checkNesting();
+        Objects.requireNonNull(body);
+        var notices = new ArrayList<Map.Entry<K,V>>();
+        R result;
+        synchronized (execSerial) {
+            result = runExec(body, notices);
+        }
+        if (sl != null)
+            notices.forEach(n -> notifyListeners(n.getKey(), n.getValue()));
+        return result;
+    }
+
+    private <R> R runExec(java.util.function.Function<SpaceTxn<K,V>,R> body, List<Map.Entry<K,V>> notices) {
+        var locked = new LinkedHashMap<K,KeyEntry>();
+        var copies = new HashMap<K,LinkedList<Object>>();
+        class Locks {
+            void acquire(K key) {
+                if (locked.containsKey(key)) return;
+                while (true) {
+                    KeyEntry e = entries.computeIfAbsent(key, ignored -> new KeyEntry());
+                    e.lock.lock();
+                    if (entries.get(key) == e) {
+                        locked.put(key, e);
+                        copies.put(key, new LinkedList<>(e.queue));
+                        return;
+                    }
+                    e.lock.unlock();
+                }
+            }
+        }
+        var locks = new Locks();
+        R result;
+        try {
+            result = new ExecScope<K,V>(new ExecScope.Queues<K,V>() {
+                public Object queueId(K key) { locks.acquire(key); return key; }
+                public V head(K key, boolean take) {
+                    var queue = copies.get(key);
+                    while (!queue.isEmpty()) {
+                        Object first = queue.getFirst();
+                        Object value = first instanceof Expirable e ? e.getValue() : first;
+                        if (value == null || take) queue.removeFirst();
+                        if (value != null) return (V) value;
+                    }
+                    return null;
+                }
+                public void clear(K key) { copies.get(key).clear(); }
+                public void insert(K key, V value, boolean front, long lifetime) {
+                    Object entry = lifetime > 0 ? new Expirable(value, new Deadline(System.nanoTime(), lifetime)) : value;
+                    if (front) copies.get(key).addFirst(entry);
+                    else copies.get(key).addLast(entry);
+                    notices.add(Map.entry(key, value));
+                }
+            }).run(body);
+            locked.forEach((key, entry) -> {
+                entry.queue = copies.get(key);
+                entry.hasExpirable = entry.queue.stream().anyMatch(Expirable.class::isInstance);
+                if (entry.hasExpirable) registerExpirable(key, 1);
+                else unregisterExpirable(key);
+                if (!entry.queue.isEmpty()) entry.hasValue.signalAll();
+            });
+        } finally {
+            locked.forEach((key, entry) -> {
+                try {
+                    postFetchHousekeeping(key, entry);
+                } finally {
+                    entry.lock.unlock();
+                }
+            });
+        }
+        return result;
+    }
 
     // ========== Producer (enqueuing) operations ==========
 
@@ -195,7 +290,7 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
             while (true) {
                 KeyEntry entry = entries.computeIfAbsent(key, k -> new KeyEntry());
 
-                entry.lock.lock();
+                entry.lockOutsideExec();
                 try {
                     if (entries.get(key) != entry) {
                         continue;
@@ -319,7 +414,7 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
                 if (entry == null)
                     return;
 
-                entry.lock.lock();
+                entry.lockOutsideExec();
                 try {
                     Object obj = getHead(entry, k, false);
                     if (obj == null) {
@@ -355,7 +450,7 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
                 if (entry == null)
                     return null;
 
-                entry.lock.lock();
+                entry.lockOutsideExec();
                 try {
                     V obj = (V) getHead(entry, k, false);
                     if (obj == null) {
@@ -760,7 +855,7 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
         if (entry == null)
             return null;
 
-        entry.lock.lock();
+        entry.lockOutsideExec();
         try {
             if (entries.get(key) != entry)
                 return null;
@@ -787,7 +882,7 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
         if (entry == null)
             return null;
 
-        entry.lock.lock();
+        entry.lockOutsideExec();
         try {
             if (entries.get(key) != entry)
                 return null;
@@ -935,7 +1030,7 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
         for (;;) {
             final KeyEntry entry = entries.computeIfAbsent(key, k -> new KeyEntry());
 
-            entry.lock.lock();
+            entry.lockOutsideExec();
             try {
                 if (entries.get(key) != entry)
                     continue;
@@ -984,7 +1079,7 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
         if (entry == null)
             return null;
 
-        entry.lock.lock();
+        entry.lockOutsideExec();
         try {
             if (entries.get(key) != entry)
                 return null;
