@@ -92,7 +92,7 @@ public class CheckpointBoundaryTest extends TransactionManager {
                     if (!(event instanceof MethodExitEvent exit)) continue;
                     if (!exit.method().name().equals(operation.equals("initial") ? "insert" : "clearKey")) continue;
                     var frames = exit.thread().frames();
-                    if (frames.stream().noneMatch(f -> f.location().method().name().equals("updateAtomically"))) continue;
+                    if (frames.stream().noneMatch(f -> f.location().method().name().equals("exec"))) continue;
                     if (frames.stream().noneMatch(f -> f.location().method().name().equals(
                             operation.equals("initial") ? "snapshot" : "purge"))) continue;
                     process.destroyForcibly();

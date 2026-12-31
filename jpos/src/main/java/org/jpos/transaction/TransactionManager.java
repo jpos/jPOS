@@ -1410,12 +1410,15 @@ public class TransactionManager
 
         String contextKey = getKey (CONTEXT, id);
         synchronized (psp) {
-            if (status != null && psp instanceof AtomicSpaceUpdates atomic) {
-                var replacements = new LinkedHashMap<String, Object>();
-                if (context != null)
-                    replacements.put(contextKey, context);
-                replacements.put(getKey(STATE, id), status);
-                atomic.updateAtomically(replacements, context == null ? List.of(contextKey) : List.of());
+            if (status != null && psp instanceof JESpace) {
+                psp.exec(tx -> {
+                    if (context == null)
+                        tx.wipe(contextKey);
+                    else
+                        tx.put(contextKey, context);
+                    tx.put(getKey(STATE, id), status);
+                    return null;
+                });
             } else {
                 commitOff (psp);
                 if (context != null)
@@ -1471,9 +1474,14 @@ public class TransactionManager
         String contextKey = getKey (CONTEXT, id);
         String groupsKey  = getKey (GROUPS, id);
         synchronized (psp) {
-            if (psp instanceof AtomicSpaceUpdates atomic) {
-                atomic.updateAtomically(Map.of(), full ? List.of(stateKey, contextKey, groupsKey)
-                                                      : List.of(contextKey, groupsKey));
+            if (psp instanceof JESpace) {
+                psp.exec(tx -> {
+                    if (full)
+                        tx.wipe(stateKey);
+                    tx.wipe(contextKey);
+                    tx.wipe(groupsKey);
+                    return null;
+                });
                 return;
             }
             commitOff (psp);

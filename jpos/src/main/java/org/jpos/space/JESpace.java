@@ -20,7 +20,6 @@ package org.jpos.space;
 
 import java.io.*;
 import java.time.Instant;
-import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.HashMap;
@@ -58,7 +57,7 @@ import org.jpos.util.Serializer;
  * @param <V> the value type
  */
 @SuppressWarnings("unchecked")
-public class JESpace<K,V> extends Log implements LocalSpace<K,V>, AtomicSpaceUpdates, PersistentSpace, Loggeable, Runnable {
+public class JESpace<K,V> extends Log implements LocalSpace<K,V>, PersistentSpace, Loggeable, Runnable {
     /** BerkeleyDB JE environment instance. */
     Environment dbe = null;
     /** BerkeleyDB JE entity store. */
@@ -339,6 +338,62 @@ public class JESpace<K,V> extends Log implements LocalSpace<K,V>, AtomicSpaceUpd
         Objects.requireNonNull (key, "key");
         Objects.requireNonNull (value, "value");
     }
+
+    @Override
+    public <R> R exec(java.util.function.Function<SpaceTxn<K,V>,R> body) {
+        ExecScope.checkNesting();
+        Objects.requireNonNull(body);
+        var notices = new java.util.ArrayList<Map.Entry<K,V>>();
+        R result;
+        boolean interrupted = Thread.interrupted();
+        putLock.lock();
+        try {
+            var config = new TransactionConfig().setSerializableIsolation(true);
+            Transaction txn = dbe.beginTransaction(null, config);
+            boolean committed = false;
+            try {
+                result = new ExecScope<K,V>(new ExecScope.Queues<K,V>() {
+                    public Object queueId(K key) { return key.toString(); }
+                    public V head(K key, boolean take) {
+                        return (V) fetch(txn, key, take);
+                    }
+                    public void clear(K key) { clearKey(txn, key.toString()); }
+                    public void insert(K key, V value, boolean front, long lifetime) {
+                        Ref ref = new Ref(key.toString(), value, lifetime);
+                        if (front) {
+                            pIndex.put(txn, ref);
+                            pIndex.delete(txn, ref.getId());
+                            ref.reverseId();
+                        }
+                        JESpace.this.insert(txn, ref);
+                        notices.add(Map.entry(key, value));
+                    }
+                }).run(body);
+                txn.commit();
+                committed = true;
+            } finally {
+                if (!committed) txn.abort();
+            }
+        } catch (DatabaseException e) {
+            throw new SpaceError(e);
+        } finally {
+            putLock.unlock();
+            if (interrupted) Thread.currentThread().interrupt();
+        }
+        synchronized (this) { notifyAll(); }
+        if (sl != null) notices.forEach(n -> notifyListeners(n.getKey(), n.getValue()));
+        return result;
+    }
+
+    private void clearKey(Transaction txn, String key) {
+        try (EntityCursor<Ref> cursor = sIndex.subIndex(key).entities(txn, null)) {
+            for (Ref ref = cursor.first(LockMode.RMW); ref != null; ref = cursor.next(LockMode.RMW)) {
+                cursor.delete();
+                if (ref.hasExpiration()) gcpIndex.delete(txn, ref.getId());
+            }
+        }
+    }
+
     public void put (K key, V value, long timeout) {
         requireEntry (key, value);
         // Replacements are serialized so that two of them cannot both find the key
@@ -366,46 +421,6 @@ public class JESpace<K,V> extends Log implements LocalSpace<K,V>, AtomicSpaceUpd
         }
         entryAdded (key, value);
     }
-    private void clearKey(Transaction txn, String key) {
-        try (EntityCursor<Ref> cursor = sIndex.subIndex(key).entities(txn, null)) {
-            for (Ref ref = cursor.first(LockMode.RMW); ref != null; ref = cursor.next(LockMode.RMW)) {
-                cursor.delete();
-                if (ref.hasExpiration())
-                    gcpIndex.delete(txn, ref.getId());
-            }
-        }
-    }
-
-    @Override
-    public void updateAtomically(Map<String, ?> replacements, List<String> removals) {
-        putLock.lock();
-        try {
-            db(() -> {
-                Transaction txn = dbe.beginTransaction(null, null);
-                try {
-                    for (String key : removals)
-                        clearKey(txn, key);
-                    for (var entry : replacements.entrySet()) {
-                        requireEntry(entry.getKey(), entry.getValue());
-                        clearKey(txn, entry.getKey());
-                        insert(txn, new Ref(entry.getKey(), entry.getValue(), 0L));
-                    }
-                    txn.commit();
-                    txn = null;
-                    return null;
-                } finally {
-                    if (txn != null)
-                        txn.abort();
-                }
-            });
-        } catch (Exception e) {
-            throw new SpaceError(e);
-        } finally {
-            putLock.unlock();
-        }
-        replacements.forEach(this::entryAdded);
-    }
-
     /** Removes all existing entries for the key then writes a single entry (head-of-queue replacement).
      * @param key the entry key
      * @param value the new value
@@ -555,46 +570,36 @@ public class JESpace<K,V> extends Log implements LocalSpace<K,V>, AtomicSpaceUpd
         return db (() -> fetch (key, remove));
     }
     private Object fetch (Object key, boolean remove) throws DatabaseException {
-        Transaction txn = null;
-        EntityCursor<Ref> cursor = null;
-        Template tmpl = null;
-        if (key instanceof Template) {
-            tmpl = (Template) key;
-            key  = tmpl.getKey();
-        }
+        Transaction txn = dbe.beginTransaction(null, null);
         try {
-            txn = dbe.beginTransaction (null, null);
-            cursor = sIndex.subIndex(key.toString()).entities(txn, null);
-            // A take locks for writing as it reads, so that concurrent takes queue up.
+            Object value = fetch(txn, key, remove);
+            txn.commit();
+            txn = null;
+            return value;
+        } finally {
+            if (txn != null) txn.abort();
+        }
+    }
+
+    private Object fetch(Transaction txn, Object key, boolean remove) {
+        Template tmpl = key instanceof Template t ? t : null;
+        String storedKey = (tmpl != null ? tmpl.getKey() : key).toString();
+        try (EntityCursor<Ref> cursor = sIndex.subIndex(storedKey).entities(txn, null)) {
             LockMode mode = remove ? LockMode.RMW : null;
-            for (Ref ref = cursor.first (mode); ref != null; ref = cursor.next (mode)) {
+            for (Ref ref = cursor.first(mode); ref != null; ref = cursor.next(mode)) {
                 if (ref.isActive()) {
                     Object value = ref.getValue(serialLimits, allowPackagerMetadata);
-                    if (tmpl != null && !tmpl.equals (value))
-                        continue;
+                    if (tmpl != null && !tmpl.equals(value)) continue;
                     if (remove) {
                         cursor.delete();
-                        if (ref.hasExpiration()) 
-                            gcpIndex.delete (txn, ref.getId());
+                        if (ref.hasExpiration()) gcpIndex.delete(txn, ref.getId());
                     }
-                    cursor.close(); cursor = null;
-                    txn.commit(); txn = null;
                     return value;
                 }
-                else {
-                    cursor.delete();
-                    if (ref.hasExpiration()) 
-                        gcpIndex.delete (txn, ref.getId());
-                }
+                cursor.delete();
+                if (ref.hasExpiration()) gcpIndex.delete(txn, ref.getId());
             }
-            cursor.close(); cursor = null;
-            txn.commit(); txn = null;
             return null;
-        } finally {
-            if (cursor != null)
-                cursor.close ();
-            if (txn != null)
-                txn.abort();
         }
     }
     private LocalSpace<Object,SpaceListener> getSL() {
