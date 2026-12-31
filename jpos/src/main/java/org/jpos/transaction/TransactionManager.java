@@ -378,42 +378,47 @@ public class TransactionManager
             else
                 evt.addMessage (t);
         } finally {
-            if (hasStatusListeners) {
-                notifyStatusListeners (
-                  session,
-                  TransactionStatusEvent.State.DONE,
-                  id, "", context);
+            try {
+                if (hasStatusListeners) {
+                    notifyStatusListeners (
+                      session,
+                      TransactionStatusEvent.State.DONE,
+                      id, "", context);
+                }
+                if (evt != null && (action == PREPARED || action == ABORTED || (action == -1 && prof != null))) {
+                    switch (action) {
+                        case PREPARED :
+                            evt.setTag("commit");
+                            break;
+                        case ABORTED :
+                            evt.setTag ("abort");
+                            break;
+                        case -1:
+                            evt.setTag ("undefined");
+                            break;
+                    }
+                    if (getInTransit() > Math.max(maxActiveTransactions, activeSessions.get()) * 100L) {
+                        evt.addMessage("WARNING: IN-TRANSIT TOO HIGH");
+                    }
+                    evt.addMessage (
+                      String.format (" %s, elapsed=%dms",
+                        tmInfo(),
+                        prof.getElapsedInMillis()
+                      )
+                    );
+                    evt.addMessage (prof);
+                    try {
+                        Logger.log(freeze(context, evt, prof));
+                    } catch (Throwable t) {
+                        getLog().error(t);
+                    }
+                }
+                tme.commit();
+            } finally {
+                // whatever a status listener or the logger does, nothing is kept
+                // for a transaction that has ended
+                traceIds.remove(id);
             }
-            if (evt != null && (action == PREPARED || action == ABORTED || (action == -1 && prof != null))) {
-                switch (action) {
-                    case PREPARED :
-                        evt.setTag("commit");
-                        break;
-                    case ABORTED :
-                        evt.setTag ("abort");
-                        break;
-                    case -1:
-                        evt.setTag ("undefined");
-                        break;
-                }
-                if (getInTransit() > Math.max(maxActiveTransactions, activeSessions.get()) * 100L) {
-                    evt.addMessage("WARNING: IN-TRANSIT TOO HIGH");
-                }
-                evt.addMessage (
-                  String.format (" %s, elapsed=%dms",
-                    tmInfo(),
-                    prof.getElapsedInMillis()
-                  )
-                );
-                evt.addMessage (prof);
-                try {
-                    Logger.log(freeze(context, evt, prof));
-                } catch (Throwable t) {
-                    getLog().error(t);
-                }
-            }
-            traceIds.remove(id);
-            tme.commit();
         }
     }
 
@@ -1121,6 +1126,15 @@ public class TransactionManager
         }
         checkTail ();
     }
+    /**
+     * Number of transactions in progress whose trace id is being kept.
+     *
+     * @return trace ids kept
+     */
+    int traceIdCount () {
+        return traceIds.size();
+    }
+
     /**
      * Returns the number of transactions that got an id and have not finished.
      *

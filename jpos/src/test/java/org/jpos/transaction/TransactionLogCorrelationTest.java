@@ -25,6 +25,7 @@ import org.jpos.space.Space;
 import org.jpos.space.SpaceFactory;
 import org.jpos.util.JsonlLogWriter;
 import org.jpos.util.Logger;
+import org.jpos.util.NameRegistrar;
 import org.jpos.util.SimpleLogListener;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -76,6 +77,9 @@ public class TransactionLogCorrelationTest {
 
         for (String freeze : new String[] { "true", "false" }) {
             deploy(deployDir, "tlc-plain-" + freeze, freeze, "");
+            // a status listener that fails when told that a transaction is done
+            deploy(deployDir, "tlc-listener-" + freeze, freeze, "",
+              " <status-listener class='" + FailingListener.class.getName() + "' />\n");
             // the worker gets a copy of the Context that does not carry the trace id
             deploy(deployDir, "tlc-contract-" + freeze, freeze, "  <requires>MODE</requires>\n");
         }
@@ -138,19 +142,52 @@ public class TransactionLogCorrelationTest {
             assertTrue(warnings.isEmpty(), warnings.toString());
         }
         assertEquals(1, records(traceId, expectedKind).size(), "one terminal record");
+        awaitNothingKept(manager);
+    }
+
+    @ParameterizedTest(name = "freeze-log={0} mode={1}")
+    @CsvSource({ "true,commit", "false,commit", "true,throw", "false,throw" })
+    public void nothingIsKeptWhenTheDoneListenerThrows(boolean freeze, String mode) throws Exception {
+        String manager = "tlc-listener-" + freeze;
+        for (int i = 0; i < 5; i++) {
+            String traceId = "trace%012d".formatted(SEQ.incrementAndGet());
+            Context ctx = new Context();
+            ctx.put(TRACE_ID, traceId);
+            ctx.put("MODE", mode);
+            sp.out(manager, ctx);
+            assertNotNull(ctx.get("ID", 20000L), "transaction did not run");
+            if ("throw".equals(mode))
+                assertEquals(1, awaitRecords(traceId, "warn").size(), "the warning is still correlated");
+        }
+        awaitNothingKept(manager);
     }
 
     // ---------- harness ----------
 
     private static JsonNode await(String traceId, String kind) throws Exception {
+        return awaitRecords(traceId, kind).get(0);
+    }
+
+    private static List<JsonNode> awaitRecords(String traceId, String kind) throws Exception {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
         while (System.nanoTime() < deadline) {
             List<JsonNode> found = records(traceId, kind);
             if (!found.isEmpty())
-                return found.get(0);
+                return found;
             Thread.sleep(10);
         }
         return fail("no '" + kind + "' record with trace id " + traceId + " in:\n" + OUT);
+    }
+
+    /** Once the manager is idle, it keeps no trace id. */
+    private static void awaitNothingKept(String manager) throws Exception {
+        TransactionManager tm = NameRegistrar.get(manager);
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+        while (tm.getActiveSessions() != 0) {
+            assertTrue(System.nanoTime() < deadline, "sessions still active");
+            Thread.sleep(5);
+        }
+        assertEquals(0, tm.traceIdCount(), "trace ids kept by an idle manager");
     }
 
     private static List<JsonNode> records(String traceId, String kind) throws Exception {
@@ -180,6 +217,10 @@ public class TransactionLogCorrelationTest {
     }
 
     private static void deploy(Path deployDir, String name, String freeze, String contract) throws IOException {
+        deploy(deployDir, name, freeze, contract, "");
+    }
+
+    private static void deploy(Path deployDir, String name, String freeze, String contract, String extra) throws IOException {
         Files.writeString(deployDir.resolve("10_" + name + ".xml"),
             "<" + name + " class='org.jpos.transaction.TransactionManager' logger='" + LOGGER + "'>\n"
           + " <property name='queue' value='" + name + "' />\n"
@@ -190,6 +231,7 @@ public class TransactionLogCorrelationTest {
           + contract
           + " </participant>\n"
           + " <participant class='" + Done.class.getName() + "' />\n"
+          + extra
           + "</" + name + ">\n");
     }
 
@@ -206,6 +248,15 @@ public class TransactionLogCorrelationTest {
             if ("throw".equals(mode))
                 throw new IllegalStateException("boom");
             return "abort".equals(mode) ? ABORTED : PREPARED;
+        }
+    }
+
+    /** Fails when a transaction is done. */
+    public static class FailingListener implements TransactionStatusListener {
+        @Override
+        public void update(TransactionStatusEvent e) {
+            if (e.getState() == TransactionStatusEvent.State.DONE)
+                throw new IllegalStateException("listener failed");
         }
     }
 
