@@ -21,7 +21,21 @@ package org.jpos.util;
 import java.io.PrintStream;
 import java.io.Serializable;
 
-/** An immutable, serializable snapshot of a {@link LogEvent}. */
+/**
+ * A serializable snapshot of a {@link LogEvent}, taken so that it can be written later or
+ * by another thread.
+ *
+ * <p>A snapshot of an event carries that event's realm, tag, tags (the {@code trace-id}
+ * among them), creation time and first-dump time, so a writer that renders it later
+ * reports the timing and correlation of the original event, not of the snapshot.</p>
+ *
+ * <p>The text rendering is fixed when the snapshot is taken: {@link #dump} and
+ * {@link #toString} keep returning it whatever happens to the original afterwards. The
+ * payload list is a <em>shallow</em> copy, kept for structured writers such as
+ * {@link JsonlLogWriter}: entries added to or removed from the original later do not show,
+ * but the entries themselves are the same objects, so a structured writer renders a
+ * mutable entry (a transaction {@code Context}, for example) as it is when it writes.</p>
+ */
 public class FrozenLogEvent extends LogEvent implements Serializable {
     /** The pre-rendered string representation of this frozen event. */
     private String frozen;
@@ -34,18 +48,21 @@ public class FrozenLogEvent extends LogEvent implements Serializable {
         this.frozen = frozen;
     }
     /**
-     * Creates a FrozenLogEvent by capturing the current dump of the given LogEvent.
-     * The payload entries are copied so structured writers (e.g. {@link JsonlLogWriter})
-     * can walk them; the pre-rendered string is used by legacy {@code dump()}-based
-     * writers to avoid concurrent traversal of the original payload.
+     * Creates a snapshot of the given LogEvent: its current text dump, a shallow copy of
+     * its payload entries, and its tags and timing.
+     *
+     * <p>If {@code evt} has not been dumped before, taking the snapshot is its first dump
+     * and establishes the dump time of both events.</p>
+     *
      * @param evt the LogEvent to freeze
      */
     public FrozenLogEvent (LogEvent evt) {
         super(evt.getSource(), evt.getTag());
         synchronized (evt.getPayLoad()) {
             getPayLoad().addAll(evt.getPayLoad());
+            frozen = evt.toString();
+            copyMetadata(evt);
         }
-        frozen = evt.toString();
     }
     @Override
     public void dump (PrintStream ps, String indent) {
