@@ -567,7 +567,16 @@ public class JESpace<K,V> extends Log implements LocalSpace<K,V>, PersistentSpac
     }
     private Object getObject (Object key, boolean remove) throws DatabaseException {
         Objects.requireNonNull (key, "key");
-        return db (() -> fetch (key, remove));
+        if (!remove)
+            return db(() -> fetch(key, false));
+        // A take and a multi-key callback may compete for both the primary and
+        // secondary index records. Serialize takes with callbacks before entering JE.
+        putLock.lock();
+        try {
+            return db(() -> fetch(key, true));
+        } finally {
+            putLock.unlock();
+        }
     }
     private Object fetch (Object key, boolean remove) throws DatabaseException {
         Transaction txn = dbe.beginTransaction(null, null);
