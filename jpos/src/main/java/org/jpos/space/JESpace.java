@@ -338,6 +338,64 @@ public class JESpace<K,V> extends Log implements LocalSpace<K,V>, PersistentSpac
         Objects.requireNonNull (key, "key");
         Objects.requireNonNull (value, "value");
     }
+    @Override
+    public SpaceResult<V> execute(SpaceAction<K,V> action) {
+        Objects.requireNonNull(action);
+        var notices = new java.util.ArrayList<Map.Entry<K,V>>();
+        SpaceResult<V> result;
+        putLock.lock();
+        try {
+            result = db(() -> {
+                notices.clear(); // a deadlock retry starts a fresh transaction
+                var config = new TransactionConfig().setSerializableIsolation(true);
+                Transaction txn = dbe.beginTransaction(null, config);
+                boolean committed = false;
+                try {
+                    var outcome = action.evaluate(new SpaceAction.Queues<K,V>() {
+                        public Object queueId(K key) { return key.toString(); }
+                        public V head(K key, boolean take) {
+                            return (V) fetch(txn, key, take);
+                        }
+                        public void clear(K key) { clearKey(txn, key.toString()); }
+                        public void insert(K key, V value, boolean front, long lifetime) {
+                            Ref ref = new Ref(key.toString(), value, lifetime);
+                            if (front) {
+                                pIndex.put(txn, ref);
+                                pIndex.delete(txn, ref.getId());
+                                ref.reverseId();
+                            }
+                            JESpace.this.insert(txn, ref);
+                            notices.add(Map.entry(key, value));
+                        }
+                    });
+                    if (outcome.applied()) {
+                        txn.commit();
+                        committed = true;
+                    }
+                    return outcome;
+                } finally {
+                    if (!committed) txn.abort();
+                }
+            });
+        } catch (DatabaseException e) {
+            throw new SpaceError(e);
+        } finally {
+            putLock.unlock();
+        }
+        synchronized (this) { notifyAll(); }
+        if (sl != null) notices.forEach(n -> notifyListeners(n.getKey(), n.getValue()));
+        return result;
+    }
+
+    private void clearKey(Transaction txn, String key) {
+        try (EntityCursor<Ref> cursor = sIndex.subIndex(key).entities(txn, null)) {
+            for (Ref ref = cursor.first(LockMode.RMW); ref != null; ref = cursor.next(LockMode.RMW)) {
+                cursor.delete();
+                if (ref.hasExpiration()) gcpIndex.delete(txn, ref.getId());
+            }
+        }
+    }
+
     public void put (K key, V value, long timeout) {
         requireEntry (key, value);
         // Replacements are serialized so that two of them cannot both find the key
@@ -346,21 +404,12 @@ public class JESpace<K,V> extends Log implements LocalSpace<K,V>, PersistentSpac
         try {
             db (() -> {
                 Transaction txn = dbe.beginTransaction (null, null);
-                EntityCursor<Ref> cursor = null;
                 try {
-                    cursor = sIndex.subIndex (key.toString()).entities (txn, null);
-                    for (Ref ref = cursor.first (LockMode.RMW); ref != null; ref = cursor.next (LockMode.RMW)) {
-                        cursor.delete();
-                        if (ref.hasExpiration())
-                            gcpIndex.delete (txn, ref.getId());
-                    }
-                    cursor.close(); cursor = null;
+                    clearKey(txn, key.toString());
                     insert (txn, new Ref (key.toString(), value, timeout));
                     txn.commit(); txn = null;
                     return null;
                 } finally {
-                    if (cursor != null)
-                        cursor.close();
                     if (txn != null)
                         txn.abort();
                 }
@@ -523,46 +572,36 @@ public class JESpace<K,V> extends Log implements LocalSpace<K,V>, PersistentSpac
         return db (() -> fetch (key, remove));
     }
     private Object fetch (Object key, boolean remove) throws DatabaseException {
-        Transaction txn = null;
-        EntityCursor<Ref> cursor = null;
-        Template tmpl = null;
-        if (key instanceof Template) {
-            tmpl = (Template) key;
-            key  = tmpl.getKey();
-        }
+        Transaction txn = dbe.beginTransaction(null, null);
         try {
-            txn = dbe.beginTransaction (null, null);
-            cursor = sIndex.subIndex(key.toString()).entities(txn, null);
-            // A take locks for writing as it reads, so that concurrent takes queue up.
+            Object value = fetch(txn, key, remove);
+            txn.commit();
+            txn = null;
+            return value;
+        } finally {
+            if (txn != null) txn.abort();
+        }
+    }
+
+    private Object fetch(Transaction txn, Object key, boolean remove) {
+        Template tmpl = key instanceof Template t ? t : null;
+        String storedKey = (tmpl != null ? tmpl.getKey() : key).toString();
+        try (EntityCursor<Ref> cursor = sIndex.subIndex(storedKey).entities(txn, null)) {
             LockMode mode = remove ? LockMode.RMW : null;
-            for (Ref ref = cursor.first (mode); ref != null; ref = cursor.next (mode)) {
+            for (Ref ref = cursor.first(mode); ref != null; ref = cursor.next(mode)) {
                 if (ref.isActive()) {
                     Object value = ref.getValue(serialLimits, allowPackagerMetadata);
-                    if (tmpl != null && !tmpl.equals (value))
-                        continue;
+                    if (tmpl != null && !tmpl.equals(value)) continue;
                     if (remove) {
                         cursor.delete();
-                        if (ref.hasExpiration()) 
-                            gcpIndex.delete (txn, ref.getId());
+                        if (ref.hasExpiration()) gcpIndex.delete(txn, ref.getId());
                     }
-                    cursor.close(); cursor = null;
-                    txn.commit(); txn = null;
                     return value;
                 }
-                else {
-                    cursor.delete();
-                    if (ref.hasExpiration()) 
-                        gcpIndex.delete (txn, ref.getId());
-                }
+                cursor.delete();
+                if (ref.hasExpiration()) gcpIndex.delete(txn, ref.getId());
             }
-            cursor.close(); cursor = null;
-            txn.commit(); txn = null;
             return null;
-        } finally {
-            if (cursor != null)
-                cursor.close ();
-            if (txn != null)
-                txn.abort();
         }
     }
     private LocalSpace<Object,SpaceListener> getSL() {

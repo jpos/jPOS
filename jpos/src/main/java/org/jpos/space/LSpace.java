@@ -101,7 +101,7 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
         final ReentrantLock lock = new ReentrantLock();
         final Condition hasValue = lock.newCondition();   // signaled when value added
         final Condition isEmpty = lock.newCondition();    // signaled when queue becomes empty (for nrd)
-        final LinkedList<Object> queue = new LinkedList<>();
+        LinkedList<Object> queue = new LinkedList<>();
         volatile boolean hasExpirable = false;
     }
 
@@ -133,6 +133,72 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
         return "" + keyOrTemplate;
     }
 
+
+    // Only actions acquire several entry locks. Serialize acquisition to avoid lock-order cycles.
+    private final Object actionAcquisition = new Object();
+
+    @Override
+    public SpaceResult<V> execute(SpaceAction<K,V> action) {
+        var locked = new LinkedHashMap<K,KeyEntry>();
+        var copies = new HashMap<K,LinkedList<Object>>();
+        var notices = new ArrayList<Map.Entry<K,V>>();
+        SpaceResult<V> result;
+        try {
+            synchronized (actionAcquisition) {
+                for (K key : action.keys()) {
+                    while (true) {
+                        KeyEntry entry = entries.computeIfAbsent(key, ignored -> new KeyEntry());
+                        entry.lock.lock();
+                        if (entries.get(key) == entry) {
+                            locked.put(key, entry);
+                            break;
+                        }
+                        entry.lock.unlock();
+                    }
+                }
+            }
+            locked.forEach((key, entry) -> copies.put(key, new LinkedList<>(entry.queue)));
+            result = action.evaluate(new SpaceAction.Queues<>() {
+                public V head(K key, boolean take) {
+                    var queue = copies.get(key);
+                    while (!queue.isEmpty()) {
+                        Object first = queue.getFirst();
+                        Object value = first instanceof Expirable e ? e.getValue() : first;
+                        if (value == null || take) queue.removeFirst();
+                        if (value != null) return (V) value;
+                    }
+                    return null;
+                }
+                public void clear(K key) { copies.get(key).clear(); }
+                public void insert(K key, V value, boolean front, long lifetime) {
+                    Object entry = lifetime > 0 ? new Expirable(value, new Deadline(System.nanoTime(), lifetime)) : value;
+                    if (front) copies.get(key).addFirst(entry);
+                    else copies.get(key).addLast(entry);
+                    notices.add(Map.entry(key, value));
+                }
+            });
+            if (result.applied()) {
+                locked.forEach((key, entry) -> {
+                    entry.queue = copies.get(key);
+                    entry.hasExpirable = entry.queue.stream().anyMatch(Expirable.class::isInstance);
+                    if (entry.hasExpirable) registerExpirable(key, 1);
+                    else unregisterExpirable(key);
+                    if (!entry.queue.isEmpty()) entry.hasValue.signalAll();
+                });
+            }
+        } finally {
+            locked.forEach((key, entry) -> {
+                try {
+                    postFetchHousekeeping(key, entry);
+                } finally {
+                    entry.lock.unlock();
+                }
+            });
+        }
+        if (sl != null)
+            notices.forEach(n -> notifyListeners(n.getKey(), n.getValue()));
+        return result;
+    }
 
     // ========== Producer (enqueuing) operations ==========
 

@@ -145,13 +145,46 @@ public class JDBMSpace<K,V> extends TimerTask implements Space<K,V>, PersistentS
      * </pre>
      * @param b true or false
      */
-    public void setAutoCommit (boolean b) {
+    public synchronized void setAutoCommit (boolean b) {
         this.autoCommit = b;
     }
     /**
+     * Executes one record-manager transaction. A caller that already owns a manual transaction
+     * must finish it first so that this action cannot commit or roll back unrelated writes.
+     */
+    @Override
+    public synchronized SpaceResult<V> execute(SpaceAction<K,V> action) {
+        Objects.requireNonNull(action);
+        if (!autoCommit)
+            throw new IllegalStateException("space has a manual transaction");
+        autoCommit = false;
+        try {
+            var result = action.evaluate(new SpaceAction.Queues<K,V>() {
+                public V head(K key, boolean take) { return take ? inp(key) : rdp(key); }
+                public void clear(K key) {
+                    while (inp(key) != null) { /* drain all occurrences */ }
+                }
+                public void insert(K key, V value, boolean front, long lifetime) {
+                    if (front) push(key, value, lifetime);
+                    else out(key, value, lifetime);
+                }
+            });
+            if (result.applied()) commit();
+            else rollback();
+            return result;
+        } catch (RuntimeException | Error failure) {
+            try { rollback(); }
+            catch (RuntimeException | Error cleanup) { failure.addSuppressed(cleanup); }
+            throw failure;
+        } finally {
+            autoCommit = true;
+        }
+    }
+
+    /**
      * force commit
      */
-    public void commit () {
+    public synchronized void commit () {
         try {
             recman.commit ();
             this.notifyAll ();
@@ -162,9 +195,12 @@ public class JDBMSpace<K,V> extends TimerTask implements Space<K,V>, PersistentS
     /**
      * force rollback
      */
-    public void rollback () {
+    public synchronized void rollback () {
         try {
+            long root = htree.getRecid();
             recman.rollback ();
+            // HTree retains its mutable root directory across a record-manager rollback.
+            htree = HTree.load(recman, root);
         } catch (IOException e) {
             throw new SpaceError (e);
         }
@@ -207,8 +243,7 @@ public class JDBMSpace<K,V> extends TimerTask implements Space<K,V>, PersistentS
             synchronized (this) {
                 long recid = recman.insert (value);
 
-                long expiration = timeout == -1 ? Long.MAX_VALUE :
-                        Instant.now().toEpochMilli() + timeout;
+                long expiration = expiration(timeout);
                 Ref dataRef = new Ref (recid, expiration);
                 long dataRefRecId = recman.insert (dataRef, refSerializer);
 
@@ -253,8 +288,7 @@ public class JDBMSpace<K,V> extends TimerTask implements Space<K,V>, PersistentS
         try {
             synchronized (this) {
                 long recid = recman.insert (value);
-                long expiration = timeout == -1 ? Long.MAX_VALUE :
-                        Instant.now().toEpochMilli() + timeout;
+                long expiration = expiration(timeout);
                 Ref dataRef = new Ref (recid, expiration);
 
                 Head head = (Head) htree.get (key);
@@ -409,6 +443,11 @@ public class JDBMSpace<K,V> extends TimerTask implements Space<K,V>, PersistentS
         return (V) obj;
     }
 
+    private static long expiration(long lifetime) {
+        long now = Instant.now().toEpochMilli();
+        return lifetime <= 0 || lifetime > Long.MAX_VALUE - now ? Long.MAX_VALUE : now + lifetime;
+    }
+
     /**
      * Wait budgets are measured as elapsed time, which wall-clock adjustments do not
      * affect. Entry expiration stays in epoch time so that it survives a restart.
@@ -429,7 +468,7 @@ public class JDBMSpace<K,V> extends TimerTask implements Space<K,V>, PersistentS
      * @param key the Key
      * @return aproximately queue size
      */
-    public long size (Object key) {
+    public synchronized long size (Object key) {
         try {
             Head head = (Head) htree.get (key);
             return head != null ? head.count : 0;
