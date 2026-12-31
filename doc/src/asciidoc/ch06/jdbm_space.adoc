@@ -24,3 +24,9 @@ systems, but now there's a new faster and more reliable implementation,
 the +JESpace+ (see <<je_space>>) based on Berkeley DB Java Edition.
 =====
 
+[NOTE]
+====
+As in the other spaces, an entry written with a lifetime of zero or less does
+not expire. Up to jPOS 3.0.2 only +-1+ meant that in +JDBMSpace+, and an entry
+written with +0+ expired at once.
+====

@@ -147,6 +147,7 @@ public class JESpace<K,V> extends Log implements LocalSpace<K,V>, PersistentSpac
     }
     public void out (K key, V value, long timeout) {
         requireEntry (key, value);
+        requireOutsideExec ();
         try {
             db (() -> {
                 Transaction txn = dbe.beginTransaction (null, null);
@@ -169,6 +170,7 @@ public class JESpace<K,V> extends Log implements LocalSpace<K,V>, PersistentSpac
     }
     public void push (K key, V value, long timeout) {
         requireEntry (key, value);
+        requireOutsideExec ();
         try {
             db (() -> {
                 Transaction txn = dbe.beginTransaction (null, null);
@@ -340,6 +342,16 @@ public class JESpace<K,V> extends Log implements LocalSpace<K,V>, PersistentSpac
         Objects.requireNonNull (value, "value");
     }
 
+    /**
+     * Refuses an operation made on the space itself from inside an exec callback: it would
+     * run in a transaction of its own and wait for the locks of the callback that called it.
+     */
+    private void requireOutsideExec () {
+        if (queueLock.isWriteLockedByCurrentThread())
+            throw new IllegalStateException(
+              "exec callback is running on this thread; use the SpaceTxn view");
+    }
+
     @Override
     public <R> R exec(java.util.function.Function<SpaceTxn<K,V>,R> body) {
         ExecScope.checkNesting();
@@ -372,8 +384,13 @@ public class JESpace<K,V> extends Log implements LocalSpace<K,V>, PersistentSpac
                 }).run(body);
                 txn.commit();
                 committed = true;
-            } finally {
-                if (!committed) txn.abort();
+            } catch (RuntimeException | Error failure) {
+                if (!committed) {
+                    // the failure of the callback or of the commit is what the caller needs to see
+                    try { txn.abort(); }
+                    catch (RuntimeException | Error cleanup) { failure.addSuppressed(cleanup); }
+                }
+                throw failure;
             }
         } catch (DatabaseException e) {
             throw new SpaceError(e);
@@ -397,6 +414,7 @@ public class JESpace<K,V> extends Log implements LocalSpace<K,V>, PersistentSpac
 
     public void put (K key, V value, long timeout) {
         requireEntry (key, value);
+        requireOutsideExec ();
         // Replacements are serialized so that two of them cannot both find the key
         // empty; readers and takers are kept out by the transaction.
         queueLock.writeLock().lock();
@@ -568,6 +586,7 @@ public class JESpace<K,V> extends Log implements LocalSpace<K,V>, PersistentSpac
     }
     private Object getObject (Object key, boolean remove) throws DatabaseException {
         Objects.requireNonNull (key, "key");
+        requireOutsideExec ();
         if (!remove)
             return db(() -> fetch(key, false));
         // A take and a multi-key callback may compete for both the primary and

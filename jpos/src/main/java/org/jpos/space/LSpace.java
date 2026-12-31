@@ -103,6 +103,23 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
         final Condition isEmpty = lock.newCondition();    // signaled when queue becomes empty (for nrd)
         LinkedList<Object> queue = new LinkedList<>();
         volatile boolean hasExpirable = false;
+
+        /**
+         * Locks this entry for an operation made on the space itself.
+         *
+         * An exec callback holds the lock of every key it has used and works on a private
+         * copy of its queue. An operation made on the space from inside the callback would
+         * act on the queue the copy replaces at commit, and be lost, or wait for a change
+         * that only the callback could make; it is refused instead.
+         */
+        void lockOutsideExec() {
+            lock.lock();
+            if (lock.getHoldCount() > 1) {
+                lock.unlock();
+                throw new IllegalStateException(
+                  "key is in use by the exec callback running on this thread; use the SpaceTxn view");
+            }
+        }
     }
 
 
@@ -134,8 +151,8 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
     }
 
 
-    // Only actions acquire several entry locks. Serialize acquisition to avoid lock-order cycles.
-    private final Object actionAcquisition = new Object();
+    // Only exec callbacks acquire several entry locks. They run one at a time, to avoid lock-order cycles.
+    private final Object execSerial = new Object();
 
 
     @Override
@@ -144,7 +161,7 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
         Objects.requireNonNull(body);
         var notices = new ArrayList<Map.Entry<K,V>>();
         R result;
-        synchronized (actionAcquisition) {
+        synchronized (execSerial) {
             result = runExec(body, notices);
         }
         if (sl != null)
@@ -273,7 +290,7 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
             while (true) {
                 KeyEntry entry = entries.computeIfAbsent(key, k -> new KeyEntry());
 
-                entry.lock.lock();
+                entry.lockOutsideExec();
                 try {
                     if (entries.get(key) != entry) {
                         continue;
@@ -397,7 +414,7 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
                 if (entry == null)
                     return;
 
-                entry.lock.lock();
+                entry.lockOutsideExec();
                 try {
                     Object obj = getHead(entry, k, false);
                     if (obj == null) {
@@ -433,7 +450,7 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
                 if (entry == null)
                     return null;
 
-                entry.lock.lock();
+                entry.lockOutsideExec();
                 try {
                     V obj = (V) getHead(entry, k, false);
                     if (obj == null) {
@@ -838,7 +855,7 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
         if (entry == null)
             return null;
 
-        entry.lock.lock();
+        entry.lockOutsideExec();
         try {
             if (entries.get(key) != entry)
                 return null;
@@ -865,7 +882,7 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
         if (entry == null)
             return null;
 
-        entry.lock.lock();
+        entry.lockOutsideExec();
         try {
             if (entries.get(key) != entry)
                 return null;
@@ -1013,7 +1030,7 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
         for (;;) {
             final KeyEntry entry = entries.computeIfAbsent(key, k -> new KeyEntry());
 
-            entry.lock.lock();
+            entry.lockOutsideExec();
             try {
                 if (entries.get(key) != entry)
                     continue;
@@ -1062,7 +1079,7 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
         if (entry == null)
             return null;
 
-        entry.lock.lock();
+        entry.lockOutsideExec();
         try {
             if (entries.get(key) != entry)
                 return null;

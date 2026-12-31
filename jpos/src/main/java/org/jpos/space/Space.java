@@ -43,15 +43,36 @@ package org.jpos.space;
  */
 
 public interface Space<K,V> extends AutoCloseable {
-    /** A local, at-most-once callback. Queue changes commit on normal return.
-     * Use only the supplied transaction view for space operations within the callback.
-     * Keep the callback short. A lock conflict may abort it without retrying user code.
-     * Queue effects roll back on failure before commit. External effects do not.
-     * Surviving writes become eligible for notification after commit.
+    /**
+     * Runs a callback whose changes to this space take effect together, or not at all.
+     *
+     * <p>The callback is run once, by the calling thread, and works through the supplied
+     * {@link SpaceTxn} view. Its changes are committed when it returns; if it throws, or an
+     * operation of the view fails (even if the callback catches the exception), nothing is
+     * changed and the failure reaches the caller. Effects outside the space are not undone.
+     * Listeners are told about the entries that remain once the changes are in place.</p>
+     *
+     * <ul>
+     * <li>Use only the view inside the callback. Calls on the space itself are not part of
+     *     the callback's changes; where they would be lost or would wait on the callback,
+     *     the space refuses them with an {@link IllegalStateException}.</li>
+     * <li>A callback cannot start another one, on this or on any other space.</li>
+     * <li>Keep the callback short: depending on the implementation, other callbacks, the
+     *     keys it uses, or all takes and replacements on the space wait until it ends.</li>
+     * <li>The callback is never run again on its own. A persistent space that hits a lock
+     *     conflict or deadlock reports it to the caller (as a {@link SpaceError}), who
+     *     decides whether to call again.</li>
+     * </ul>
+     *
+     * <p>{@code LSpace}, {@code JDBMSpace} and {@code JESpace} support it. Other spaces,
+     * {@code TSpace} and {@code SpaceInterceptor} among them, do not.</p>
+     *
      * @param <R> result type
      * @param body callback accepting a thread-confined view valid only during this invocation
      * @return the callback result after commit
      * @throws UnsupportedOperationException if this space cannot execute atomic callbacks
+     * @throws IllegalStateException if called from inside another callback, or if an
+     *         operation of the view failed; the cause is the first failure, when known
      */
     default <R> R exec(java.util.function.Function<SpaceTxn<K,V>,R> body) {
         throw new UnsupportedOperationException();

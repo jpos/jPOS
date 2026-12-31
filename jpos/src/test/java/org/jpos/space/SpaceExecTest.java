@@ -48,11 +48,14 @@ class SpaceExecTest {
         }
         @Test void caughtInvalidOperationStillAborts() {
             sp.out("s", "original");
-            assertThrows(IllegalStateException.class, () -> sp.exec(tx -> {
+            var failure = assertThrows(IllegalStateException.class, () -> sp.exec(tx -> {
                 tx.inp("s");
                 assertThrows(NullPointerException.class, () -> tx.out("other", null));
+                // once an operation has failed the others are refused, and the first failure is kept
+                assertThrows(IllegalStateException.class, () -> tx.out("other", "late"));
                 return null;
             }));
+            assertInstanceOf(NullPointerException.class, failure.getCause());
             assertEquals("original", sp.rdp("s"));
             assertNull(sp.rdp("other"));
         }
@@ -80,7 +83,34 @@ class SpaceExecTest {
             assertEquals("old", sp.inp("q")); assertNull(sp.rdp("q"));
         }
     }
-    @Nested class Memory extends Contract { Space<String,Object> open() { return new LSpace<>(); } }
+    @Nested class Memory extends Contract {
+        Space<String,Object> open() { return new LSpace<>(); }
+
+        @Test void operationsOnTheSpaceItselfAreRefusedForKeysInUse() {
+            sp.out("s", "original");
+            var refused = new AtomicInteger();
+            sp.exec(tx -> {
+                tx.rdp("s");
+                for (Runnable direct : List.<Runnable>of(
+                    () -> sp.out("s", "direct"), () -> sp.push("s", "direct"), () -> sp.put("s", "direct"),
+                    () -> sp.inp("s"), () -> sp.rdp("s"), () -> sp.in("s", 10), () -> sp.rd("s", 10),
+                    () -> sp.nrd("s", 10))) {
+                    assertThrows(IllegalStateException.class, direct::run);
+                    refused.incrementAndGet();
+                }
+                sp.out("elsewhere", "direct");   // a key the callback does not use is not its business
+                tx.out("s", "added");
+                return null;
+            });
+            assertEquals(8, refused.get());
+            assertEquals("original", sp.inp("s"));
+            assertEquals("added", sp.inp("s"));
+            assertNull(sp.inp("s"));
+            assertEquals("direct", sp.inp("elsewhere"));
+            sp.out("s", "afterwards");           // and nothing is refused once the callback is over
+            assertEquals("afterwards", sp.inp("s"));
+        }
+    }
     abstract class Persistent extends Contract {
         @Test void failedCommitPreservesStoredValues() {
             sp.out("s", "first"); sp.out("d", "old");
@@ -94,7 +124,41 @@ class SpaceExecTest {
             assertEquals("first", sp.inp("s")); assertEquals("old", sp.inp("d")); assertNull(sp.inp("bad"));
         }
     }
-    @Nested class Je extends Persistent { Space<String,Object> open() { return new JESpace<>("exec",dir.toString()); } }
+    @Nested class Je extends Persistent {
+        Space<String,Object> open() { return new JESpace<>("exec",dir.toString()); }
+
+        @Test void operationsOnTheSpaceItselfAreRefusedInsideACallback() {
+            sp.out("s", "original");
+            var refused = new AtomicInteger();
+            sp.exec(tx -> {
+                tx.rdp("s");
+                for (Runnable direct : List.<Runnable>of(
+                    () -> sp.out("s", "direct"), () -> sp.push("other", "direct"), () -> sp.put("s", "direct"),
+                    () -> sp.inp("s"), () -> sp.rdp("other"), () -> sp.in("s", 10), () -> sp.rd("s", 10))) {
+                    assertThrows(IllegalStateException.class, direct::run);
+                    refused.incrementAndGet();
+                }
+                tx.out("s", "added");
+                return null;
+            });
+            assertEquals(7, refused.get());
+            assertEquals("original", sp.inp("s"));
+            assertEquals("added", sp.inp("s"));
+            assertNull(sp.inp("s"));
+            assertNull(sp.inp("other"));
+            sp.out("s", "afterwards");
+            assertEquals("afterwards", sp.inp("s"));
+        }
+
+        @Test void callbackFailureIsReportedAsItIs() {
+            sp.out("s", "original");
+            assertThrows(ArithmeticException.class, () -> sp.exec(tx -> {
+                tx.inp("s");
+                throw new ArithmeticException();
+            }));
+            assertEquals("original", sp.inp("s"));
+        }
+    }
     @Nested class Jdbm extends Persistent { Space<String,Object> open() { return new JDBMSpace<>("exec",dir.resolve("db").toString()); } }
 
     @Test void serializedCallbackBlocksAnotherCallbackButAllowsUnrelatedOrdinaryOperations() throws Exception {

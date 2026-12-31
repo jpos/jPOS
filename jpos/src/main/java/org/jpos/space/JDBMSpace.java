@@ -231,7 +231,9 @@ public class JDBMSpace<K,V> extends TimerTask implements Space<K,V>, PersistentS
      * The entry will timeout after the specified period
      * @param key Entry's key
      * @param value Object value
-     * @param timeout entry timeout in millis
+     * @param timeout entry timeout in millis; zero or negative for an entry that does not
+     *        expire, as in the other spaces (up to 3.0.2 only -1 meant that, and an entry
+     *        written with 0 expired at once)
      */
     public void out (K key, V value, long timeout) {
         if (key == null || value == null)
@@ -277,7 +279,8 @@ public class JDBMSpace<K,V> extends TimerTask implements Space<K,V>, PersistentS
      * The entry will timeout after the specified period
      * @param key Entry's key
      * @param value Object value
-     * @param timeout entry timeout in millis
+     * @param timeout entry timeout in millis; zero or negative for an entry that does not
+     *        expire (see {@link #out(Object, Object, long)})
      */
     public void push (Object key, Object value, long timeout) {
         if (key == null || value == null)
