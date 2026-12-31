@@ -1411,9 +1411,10 @@ public class TransactionManager
         String contextKey = getKey (CONTEXT, id);
         synchronized (psp) {
             commitOff (psp);
-            SpaceUtil.wipe(psp, contextKey);
             if (context != null)
-                psp.out (contextKey, context);
+                psp.put (contextKey, context);
+            else
+                SpaceUtil.wipe(psp, contextKey);
 
             if (status != null) {
                 String stateKey  = getKey (STATE, id);
@@ -1433,9 +1434,10 @@ public class TransactionManager
         String stateKey  = getKey (STATE, id);
         synchronized (psp) {
             commitOff (psp);
-            SpaceUtil.wipe(psp, stateKey);
-            if (state!= null)
-                psp.out (stateKey, state);
+            if (state != null)
+                psp.put (stateKey, state);
+            else
+                SpaceUtil.wipe(psp, stateKey);
             commitOn (psp);
         }
     }

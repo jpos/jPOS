@@ -19,8 +19,10 @@
 package org.jpos.transaction;
 
 import org.jpos.q2.Q2;
+import org.jpos.space.JESpace;
 import org.jpos.space.LSpace;
 import org.jpos.space.Space;
+import org.jpos.space.SpaceError;
 import org.jpos.space.SpaceFactory;
 import org.jpos.space.SpaceInterceptor;
 import org.jpos.util.NameRegistrar;
@@ -102,6 +104,30 @@ public class RecoveryBoundsTest {
             assertEquals(Long.valueOf(100L), ctx.get("id", 20000L));
         } finally {
             q2.shutdown(true);
+        }
+    }
+
+    @Test
+    public void failedCheckpointReplacementKeepsPreviousContext(@TempDir Path dir) throws Exception {
+        String name = "rb-checkpoint-replacement";
+        JESpace<String, Object> store = new JESpace<>(name, dir.resolve("store").toString());
+        NameRegistrar.register("spacelet:" + name, store);
+        Path deployDir = Files.createDirectory(dir.resolve("deploy"));
+        deploy(deployDir, name);
+        Q2 q2 = new Q2(deployDir.toString());
+        try {
+            q2.start();
+            assertTrue(q2.ready(20000L));
+            TransactionManager tm = NameRegistrar.get(name);
+            tm.snapshot(42L, "saved", TransactionManager.PREPARING);
+            // The array is Serializable, but its element cannot be written.
+            assertThrows(SpaceError.class, () -> tm.snapshot(42L, new Object[] { new Object() }));
+            assertEquals("saved", store.rdp(tm.getKey(TransactionManager.CONTEXT, 42L)));
+            assertEquals(TransactionManager.PREPARING, store.rdp(tm.getKey(TransactionManager.STATE, 42L)));
+        } finally {
+            q2.shutdown(true);
+            NameRegistrar.unregister("spacelet:" + name);
+            store.close();
         }
     }
 
