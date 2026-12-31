@@ -51,6 +51,7 @@ import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantLock;
 
@@ -133,6 +134,17 @@ public class TransactionManager
     private int threshold;
     private int maxActiveTransactions;
     private final AtomicInteger activeSessions = new AtomicInteger();
+    /** Guards the wait for a free session; see {@link #awaitCapacity()}. */
+    private final Lock capacityLock = new ReentrantLock();
+    private final Condition capacityAvailable = capacityLock.newCondition();
+    /** How long the dispatcher waits for a free session before it reports the heavy load. */
+    private static final long HEAVY_LOAD_NOTICE = 100L;
+    /** How long one read of the queue lasts; bounds the time a stopped dispatcher takes to notice. */
+    private static final long QUEUE_WAIT = 1000L;
+    /** The thread taking transactions from the queue since the last start, null when stopped. */
+    private volatile Thread dispatcher;
+    /** The dispatcher of the previous start, until it is known to have finished. */
+    private volatile Thread retiredDispatcher;
     private final AtomicInteger pausedSessions = new AtomicInteger();
 
     private final AtomicLong head = new AtomicLong();
@@ -197,7 +209,7 @@ public class TransactionManager
         if (tps != null)
             tps.stop();
         tps = new TPS (cfg.getBoolean ("auto-update-tps", true));
-        Thread.ofPlatform().start(this);
+        startDispatcher();
         if (psp.rdp (RETRY_QUEUE) != null)
             checkRetryTask();
 
@@ -212,6 +224,7 @@ public class TransactionManager
     @Override
     public void stopService () {
         NameRegistrar.unregister(getName());
+        retireDispatcher();
         if (iisp != isp)
             for (Object o=iisp.inp(queue); o != null; o=iisp.inp(queue))
                 isp.out(queue, o); // push back to replicated space
@@ -277,34 +290,132 @@ public class TransactionManager
         return psp;
     }
 
+    /**
+     * Starts the thread that takes transactions from the queue.
+     *
+     * There is one such thread at a time: the admission of transactions relies on it. The
+     * one of a previous start may still be coming back from the queue, so it is waited for
+     * before its replacement can take anything.
+     */
+    private void startDispatcher() throws InterruptedException {
+        Thread previous = retiredDispatcher;
+        if (previous != null) {
+            previous.join (MAX_WAIT);
+            if (previous.isAlive())
+                throw new IllegalStateException ("previous dispatcher of " + getName() + " has not finished");
+            retiredDispatcher = null;
+        }
+        Thread t = Thread.ofPlatform().unstarted (this);
+        dispatcher = t;
+        t.start();
+    }
+
+    /**
+     * Tells the dispatcher that it is no longer the one of this manager, and wakes it if
+     * it is waiting for a session. If it is reading the queue it finds out when the read
+     * returns, within {@link #QUEUE_WAIT}.
+     */
+    private void retireDispatcher() {
+        capacityLock.lock();
+        try {
+            if (dispatcher != null)
+                retiredDispatcher = dispatcher;
+            dispatcher = null;
+            capacityAvailable.signalAll();
+        } finally {
+            capacityLock.unlock();
+        }
+    }
+
+    /** True while the manager is running and {@code t} is the dispatcher of its current start. */
+    private boolean dispatching (Thread t) {
+        return dispatcher == t && running();
+    }
+
     @Override
     public void run () {
-        while (running()) {
-            if (heavyLoaded()) {
-                ISOUtil.sleep (100L);
-                getLog().info ("HeavyLoaded - active sessions: " + getActiveSessions());
+        Thread me = Thread.currentThread();
+        while (dispatching (me)) {
+            // Nothing is taken from the queue while every session is busy, so that queued
+            // transactions keep their order. This thread is the only one that starts
+            // sessions: once it has seen a free one, it stays free until it is used below.
+            if (heavyLoaded() && !awaitCapacity (me))
                 continue;
-            }
-            Object obj = iisp.in (queue, MAX_WAIT);
+            Object obj = iisp.in (queue, QUEUE_WAIT);
             if (obj instanceof Serializable context) {
-                if (getActiveSessions() <= maxSessions) {
-                    if (context instanceof Context ctx)
-                        ctx.log ("active=%d, maxSessions=%d".formatted(getActiveSessions(), maxSessions));
-                    int session = activeSessions.incrementAndGet();
-                    transactionCounter.increment();
-                    executor.execute(() -> {
-                        try {
-                            runTransaction(context, session);
-                        } finally {
-                            activeSessions.decrementAndGet();
-                        }
-                    });
+                if (!dispatching (me)) {
+                    // stopped while reading: the transaction goes back to the head of the
+                    // queue, for the next start
+                    isp.push (queue, context);
+                    break;
                 }
-                else {
-                    iisp.push(queue, context);  // push it back
-                    ISOUtil.sleep(100L);
-                }
+                if (context instanceof Context ctx)
+                    ctx.log ("active=%d, maxSessions=%d".formatted(getActiveSessions(), maxSessions));
+                int session = activeSessions.incrementAndGet();
+                transactionCounter.increment();
+                executor.execute(() -> {
+                    try {
+                        runTransaction(context, session);
+                    } finally {
+                        releaseSession();
+                    }
+                });
             }
+        }
+    }
+
+    /**
+     * Waits until a session is free.
+     *
+     * Whether to wait is decided under {@link #capacityLock}: {@link #releaseSession()} and
+     * {@link #retireDispatcher()} take it before they signal, so neither a session released
+     * nor a stop requested just before the wait is missed.
+     *
+     * @param me the calling dispatcher
+     * @return true if a session is free; false if this dispatcher has been retired or the
+     *         wait was interrupted, in which case the caller checks again
+     */
+    private boolean awaitCapacity (Thread me) {
+        long wait = HEAVY_LOAD_NOTICE;
+        while (true) {
+            boolean timedOut;
+            capacityLock.lock();
+            try {
+                if (!dispatching (me))
+                    return false;
+                if (!heavyLoaded())
+                    return true;
+                timedOut = !capacityAvailable.await (wait, TimeUnit.MILLISECONDS);
+            } catch (InterruptedException e) {
+                return false;
+            } finally {
+                capacityLock.unlock();
+            }
+            if (timedOut && wait == HEAVY_LOAD_NOTICE && heavyLoaded()) {
+                // said once per wait, and outside the lock: logging must not hold up
+                // the sessions that are finishing
+                getLog().info ("HeavyLoaded - active sessions: " + getActiveSessions());
+                wait = MAX_WAIT;
+            }
+        }
+    }
+
+    /**
+     * Gives back the session of a transaction that has ended, however it ended, and wakes
+     * the dispatcher if that session is the one that brings the manager below its limit.
+     */
+    private void releaseSession() {
+        if (activeSessions.decrementAndGet() == maxSessions - 1)
+            signalCapacity();
+    }
+
+    /** Wakes the dispatcher if it is waiting for a session; it checks again and may wait on. */
+    void signalCapacity() {
+        capacityLock.lock();
+        try {
+            capacityAvailable.signalAll();
+        } finally {
+            capacityLock.unlock();
         }
     }
 
