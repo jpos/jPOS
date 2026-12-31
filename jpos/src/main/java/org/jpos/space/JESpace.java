@@ -146,63 +146,48 @@ public class JESpace<K,V> extends Log implements LocalSpace<K,V>, PersistentSpac
         out (key, value, 0L);
     }
     public void out (K key, V value, long timeout) {
-        requireEntry (key, value);
-        requireOutsideExec ();
-        // Shared with takes: an entry is not added while a callback or a replacement is at
-        // work, so that it lands either before all of its changes or after all of them.
-        queueLock.readLock().lock();
-        try {
-            db (() -> {
-                Transaction txn = dbe.beginTransaction (null, null);
-                try {
-                    insert (txn, new Ref (key.toString(), value, timeout));
-                    txn.commit();
-                    txn = null;
-                    return null;
-                } finally {
-                    if (txn != null)
-                        txn.abort();
-                }
-            });
-        } catch (SpaceError e) {
-            throw e;
-        } catch (Exception e) {
-            throw new SpaceError (e);
-        } finally {
-            queueLock.readLock().unlock();
-        }
-        entryAdded (key, value);
+        enqueue(key, value, timeout, false);
     }
     public void push (K key, V value, long timeout) {
-        requireEntry (key, value);
-        requireOutsideExec ();
-        queueLock.readLock().lock();    // as out does
+        enqueue(key, value, timeout, true);
+    }
+    private void enqueue(K key, V value, long timeout, boolean front) {
+        requireEntry(key, value);
+        requireOutsideExec();
         try {
-            db (() -> {
-                Transaction txn = dbe.beginTransaction (null, null);
-                try {
-                    // The sequence assigns the id; the entry is then moved ahead of the queue.
-                    Ref ref = new Ref (key.toString(), value, timeout);
-                    pIndex.put (txn, ref);
-                    pIndex.delete (txn, ref.getId());
-                    ref.reverseId();
-                    insert (txn, ref);      // registers a leased entry for gc under its final id
-                    txn.commit();
-                    txn = null;
-                    return null;
-                } finally {
-                    if (txn != null)
-                        txn.abort();
-                }
-            });
+            // A key's toString or a value's writeObject can itself use this space.
+            // Run application code before taking the lock shared with takes.
+            var entry = new PreparedEntry(key.toString(), value);
+            queueLock.readLock().lock();
+            try {
+                db(() -> {
+                    Transaction txn = dbe.beginTransaction(null, null);
+                    try {
+                        // JE assigns the id. Each attempt needs a fresh Ref and lease.
+                        Ref ref = new Ref(entry, timeout);
+                        if (front) {
+                            pIndex.put(txn, ref);
+                            pIndex.delete(txn, ref.getId());
+                            ref.reverseId();
+                        }
+                        insert(txn, ref);
+                        txn.commit();
+                        txn = null;
+                        return null;
+                    } finally {
+                        if (txn != null)
+                            txn.abort();
+                    }
+                });
+            } finally {
+                queueLock.readLock().unlock();
+            }
         } catch (SpaceError e) {
             throw e;
         } catch (Exception e) {
-            throw new SpaceError (e);
-        } finally {
-            queueLock.readLock().unlock();
+            throw new SpaceError(e);
         }
-        entryAdded (key, value);
+        entryAdded(key, value);
     }
     public void push (K key, V value) {
         push (key, value, 0L);
@@ -754,6 +739,12 @@ public class JESpace<K,V> extends Log implements LocalSpace<K,V>, PersistentSpac
       }
   }
 
+    private record PreparedEntry(String key, Object value) {
+        private PreparedEntry {
+            value = Ref.serialize(value);
+        }
+    }
+
     /**
      * Persistent entity representing a single space entry (key/value with optional expiration).
      */
@@ -785,8 +776,12 @@ public class JESpace<K,V> extends Log implements LocalSpace<K,V>, PersistentSpac
          * @param timeout timeout in milliseconds, or 0 for no expiration
          */
         public Ref (String key, Object value, long timeout) {
-            this.key = key;
-            this.value =  serialize (value);
+            this(new PreparedEntry(key, value), timeout);
+        }
+
+        private Ref(PreparedEntry entry, long timeout) {
+            this.key = entry.key();
+            this.value = entry.value();
             if (timeout > 0L)
                 this.expires = expiration (Instant.now().toEpochMilli(), timeout);
         }
@@ -879,13 +874,13 @@ public class JESpace<K,V> extends Log implements LocalSpace<K,V>, PersistentSpac
         public boolean hasExpiration () {
             return expires > 0L;
         }
-        private boolean isPersistent (Class c) {
+        private static boolean isPersistent (Class<?> c) {
             return
                 c.isPrimitive() ||
                 c.isAnnotationPresent(Entity.class) ||
                 c.isAnnotationPresent(Persistent.class);
         }
-        private Object serialize (Object obj) {
+        private static Object serialize (Object obj) {
             Class cls = obj.getClass();
             if (isPersistent (cls))
                 return obj;

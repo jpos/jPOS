@@ -168,6 +168,21 @@ class SpaceExecTest {
             assertEquals("first", sp.inp("s")); assertEquals("old", sp.inp("d")); assertNull(sp.inp("bad"));
         }
     }
+    private static final class ReentrantValue implements java.io.Serializable {
+        private final transient Space<String,Object> space;
+        private final String label;
+
+        ReentrantValue(Space<String,Object> space, String label) {
+            this.space = space;
+            this.label = label;
+        }
+
+        private void writeObject(java.io.ObjectOutputStream stream) throws java.io.IOException {
+            space.put("metadata", label);
+            stream.defaultWriteObject();
+        }
+    }
+
     @Nested class Je extends Persistent {
         Space<String,Object> open() { return new JESpace<>("exec",dir.toString()); }
 
@@ -192,6 +207,21 @@ class SpaceExecTest {
             assertNull(sp.inp("other"));
             sp.out("s", "afterwards");
             assertEquals("afterwards", sp.inp("s"));
+        }
+
+        @Test void ordinaryProducersAllowReentryDuringSerialization() throws Exception {
+            var producer = new FutureTask<Void>(() -> {
+                sp.out("queue", new ReentrantValue(sp, "tail"));
+                assertEquals("tail", sp.rdp("metadata"));
+                sp.push("queue", new ReentrantValue(sp, "head"));
+                return null;
+            });
+            Thread.startVirtualThread(producer);
+            producer.get(5, TimeUnit.SECONDS);
+            assertEquals("head", sp.inp("metadata"));
+            assertEquals("head", ((ReentrantValue) sp.inp("queue")).label);
+            assertEquals("tail", ((ReentrantValue) sp.inp("queue")).label);
+            assertNull(sp.inp("queue"));
         }
 
         @Test void noTransactionIsLeftOpenAfterAnyFailure() {
