@@ -148,18 +148,16 @@ public class JDBMSpace<K,V> extends TimerTask implements Space<K,V>, PersistentS
     public synchronized void setAutoCommit (boolean b) {
         this.autoCommit = b;
     }
-    /**
-     * Executes one record-manager transaction. A caller that already owns a manual transaction
-     * must finish it first so that this action cannot commit or roll back unrelated writes.
-     */
+
     @Override
-    public synchronized SpaceResult<V> execute(SpaceAction<K,V> action) {
-        Objects.requireNonNull(action);
+    public synchronized <R> R exec(java.util.function.Function<SpaceTxn<K,V>,R> body) {
+        ExecScope.checkNesting();
+        Objects.requireNonNull(body);
         if (!autoCommit)
             throw new IllegalStateException("space has a manual transaction");
         autoCommit = false;
         try {
-            var result = action.evaluate(new SpaceAction.Queues<K,V>() {
+            var result = new ExecScope<K,V>(new ExecScope.Queues<K,V>() {
                 public V head(K key, boolean take) { return take ? inp(key) : rdp(key); }
                 public void clear(K key) {
                     while (inp(key) != null) { /* drain all occurrences */ }
@@ -168,9 +166,8 @@ public class JDBMSpace<K,V> extends TimerTask implements Space<K,V>, PersistentS
                     if (front) push(key, value, lifetime);
                     else out(key, value, lifetime);
                 }
-            });
-            if (result.applied()) commit();
-            else rollback();
+            }).run(body);
+            commit();
             return result;
         } catch (RuntimeException | Error failure) {
             try { rollback(); }

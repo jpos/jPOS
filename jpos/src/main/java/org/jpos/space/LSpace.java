@@ -137,28 +137,44 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
     // Only actions acquire several entry locks. Serialize acquisition to avoid lock-order cycles.
     private final Object actionAcquisition = new Object();
 
+
     @Override
-    public SpaceResult<V> execute(SpaceAction<K,V> action) {
+    public <R> R exec(java.util.function.Function<SpaceTxn<K,V>,R> body) {
+        ExecScope.checkNesting();
+        Objects.requireNonNull(body);
+        var notices = new ArrayList<Map.Entry<K,V>>();
+        R result;
+        synchronized (actionAcquisition) {
+            result = runExec(body, notices);
+        }
+        if (sl != null)
+            notices.forEach(n -> notifyListeners(n.getKey(), n.getValue()));
+        return result;
+    }
+
+    private <R> R runExec(java.util.function.Function<SpaceTxn<K,V>,R> body, List<Map.Entry<K,V>> notices) {
         var locked = new LinkedHashMap<K,KeyEntry>();
         var copies = new HashMap<K,LinkedList<Object>>();
-        var notices = new ArrayList<Map.Entry<K,V>>();
-        SpaceResult<V> result;
-        try {
-            synchronized (actionAcquisition) {
-                for (K key : action.keys()) {
-                    while (true) {
-                        KeyEntry entry = entries.computeIfAbsent(key, ignored -> new KeyEntry());
-                        entry.lock.lock();
-                        if (entries.get(key) == entry) {
-                            locked.put(key, entry);
-                            break;
-                        }
-                        entry.lock.unlock();
+        class Locks {
+            void acquire(K key) {
+                if (locked.containsKey(key)) return;
+                while (true) {
+                    KeyEntry e = entries.computeIfAbsent(key, ignored -> new KeyEntry());
+                    e.lock.lock();
+                    if (entries.get(key) == e) {
+                        locked.put(key, e);
+                        copies.put(key, new LinkedList<>(e.queue));
+                        return;
                     }
+                    e.lock.unlock();
                 }
             }
-            locked.forEach((key, entry) -> copies.put(key, new LinkedList<>(entry.queue)));
-            result = action.evaluate(new SpaceAction.Queues<>() {
+        }
+        var locks = new Locks();
+        R result;
+        try {
+            result = new ExecScope<K,V>(new ExecScope.Queues<K,V>() {
+                public Object queueId(K key) { locks.acquire(key); return key; }
                 public V head(K key, boolean take) {
                     var queue = copies.get(key);
                     while (!queue.isEmpty()) {
@@ -176,16 +192,14 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
                     else copies.get(key).addLast(entry);
                     notices.add(Map.entry(key, value));
                 }
+            }).run(body);
+            locked.forEach((key, entry) -> {
+                entry.queue = copies.get(key);
+                entry.hasExpirable = entry.queue.stream().anyMatch(Expirable.class::isInstance);
+                if (entry.hasExpirable) registerExpirable(key, 1);
+                else unregisterExpirable(key);
+                if (!entry.queue.isEmpty()) entry.hasValue.signalAll();
             });
-            if (result.applied()) {
-                locked.forEach((key, entry) -> {
-                    entry.queue = copies.get(key);
-                    entry.hasExpirable = entry.queue.stream().anyMatch(Expirable.class::isInstance);
-                    if (entry.hasExpirable) registerExpirable(key, 1);
-                    else unregisterExpirable(key);
-                    if (!entry.queue.isEmpty()) entry.hasValue.signalAll();
-                });
-            }
         } finally {
             locked.forEach((key, entry) -> {
                 try {
@@ -195,8 +209,6 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
                 }
             });
         }
-        if (sl != null)
-            notices.forEach(n -> notifyListeners(n.getKey(), n.getValue()));
         return result;
     }
 

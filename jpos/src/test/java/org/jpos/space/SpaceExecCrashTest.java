@@ -27,7 +27,7 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 import static org.junit.jupiter.api.Assertions.*;
 
-class SpaceActionCrashTest {
+class SpaceExecCrashTest {
     private static final int HALTED = 73;
     private static final class HaltDuringWrite implements Serializable {
         private void writeObject(ObjectOutputStream stream) { Runtime.getRuntime().halt(HALTED); }
@@ -39,11 +39,13 @@ class SpaceActionCrashTest {
 
     public static void main(String[] args) {
         var space = open(args[0], args[1]);
-        var b = SpaceAction.<String,Object>builder();
-        var claim = b.whenInp("ready");
-        b.put("claimed", claim);
-        if (args[2].equals("during")) b.out("marker", new HaltDuringWrite());
-        if (!space.execute(b.build()).applied()) throw new AssertionError("claim missed");
+        space.exec(tx -> {
+            Object claim = tx.inp("ready");
+            if (claim == null) throw new AssertionError("claim missed");
+            tx.put("claimed", claim);
+            if (args[2].equals("during")) tx.out("marker", new HaltDuringWrite());
+            return claim;
+        });
         if (args[2].equals("after")) Runtime.getRuntime().halt(HALTED);
         throw new AssertionError("writer returned unexpectedly");
     }
@@ -59,7 +61,7 @@ class SpaceActionCrashTest {
                     space.out("claimed", "old");
                 }
                 var process = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin/java").toString(),
-                    "-cp", System.getProperty("java.class.path"), SpaceActionCrashTest.class.getName(),
+                    "-cp", System.getProperty("java.class.path"), SpaceExecCrashTest.class.getName(),
                     backend, file, point).inheritIO().start();
                 try {
                     assertTrue(process.waitFor(20, TimeUnit.SECONDS));

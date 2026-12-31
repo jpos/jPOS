@@ -39,20 +39,18 @@ class SpaceActionTest {
         @Test void orderedOperationsReadTheirOwnWritesAndKeepExistingOrder() {
             sp.out("q", "old1");
             sp.out("q", "old2");
-            var b = SpaceAction.<String,Object>builder();
-            b.out("q", "last").push("q", "first");
-            var peek = b.rdp("q");
-            var take = b.inp("q");
-            var original = b.inp("q");
-            b.put("other", "gone").wipe("other");
-            var absent = b.inp("other");
-            b.out("other", "new", Long.MAX_VALUE);
-            var r = sp.execute(b.build());
-            assertTrue(r.applied());
-            assertEquals("first", r.value(peek));
-            assertEquals("first", r.value(take));
-            assertEquals("old1", r.value(original));
-            assertNull(r.value(absent));
+            sp.exec(tx -> {
+                tx.out("q", "last");
+                tx.push("q", "first");
+                assertEquals("first", tx.rdp("q"));
+                assertEquals("first", tx.inp("q"));
+                assertEquals("old1", tx.inp("q"));
+                tx.put("other", "gone");
+                tx.wipe("other");
+                assertNull(tx.inp("other"));
+                tx.out("other", "new", Long.MAX_VALUE);
+                return null;
+            });
             assertEquals("old2", sp.inp("q"));
             assertEquals("last", sp.inp("q"));
             assertEquals("new", sp.inp("other"));
@@ -61,51 +59,56 @@ class SpaceActionTest {
 
         @Test void guardMissPreservesStateAndActionsCanBeReused() {
             sp.out("dest", "original");
-            var b = SpaceAction.<String,Object>builder();
-            var value = b.whenInp("source");
-            var action = b.put("dest", value).build();
-            b.wipe("dest");
-            var miss = sp.execute(action);
-            assertFalse(miss.applied());
-            assertNull(miss.value(value));
+            java.util.function.Function<SpaceTxn<String,Object>,Object> claim = tx -> {
+                var value = tx.inp("source");
+                if (value != null) tx.put("dest", value);
+                return value;
+            };
+            assertNull(sp.exec(claim));
             assertEquals("original", sp.rdp("dest"));
             sp.out("source", "payment");
-            var hit = sp.execute(action);
-            assertTrue(hit.applied());
-            assertEquals("payment", hit.value(value));
+            assertEquals("payment", sp.exec(claim));
             assertEquals("payment", sp.inp("dest"));
             assertNull(sp.inp("source"));
         }
 
         @Test void readGuardPreservesSourceAndLeasesExpireIndependently() throws Exception {
             sp.out("s", "live");
-            var b = SpaceAction.<String,Object>builder();
-            var v = b.whenRdp("s");
-            sp.execute(b.push("q", v, 30).out("q", "unleased", 0).build());
+            sp.exec(tx -> {
+                var value = tx.rdp("s");
+                if (value != null) {
+                    tx.push("q", value, 30);
+                    tx.out("q", "unleased");
+                }
+                return null;
+            });
             Thread.sleep(100);
             assertEquals("unleased", sp.inp("q"));
             assertEquals("live", sp.inp("s"));
         }
 
         @Test void actionsObserveConsistentPairsEvenWithReverseKeyOrder() throws Exception {
-            sp.execute(SpaceAction.<String,Object>builder().put("a", -1).put("b", -1).build());
-            var b = SpaceAction.<String,Object>builder();
-            var second = b.rdp("b");
-            var first = b.rdp("a");
-            var read = b.build();
+            java.util.function.IntConsumer update = n -> sp.exec(tx -> {
+                tx.put("a", n);
+                tx.put("b", n);
+                return null;
+            });
+            update.accept(-1);
             var start = new CountDownLatch(1);
             try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
                 var writer = pool.submit(() -> {
                     start.await();
                     for (int i = 0; i < 50; i++)
-                        sp.execute(SpaceAction.<String,Object>builder().put("a", i).put("b", i).build());
+                        update.accept(i);
                     return null;
                 });
                 var reader = pool.submit(() -> {
                     start.await();
                     for (int i = 0; i < 75; i++) {
-                        var pair = sp.execute(read);
-                        assertEquals(pair.value(first), pair.value(second));
+                        sp.exec(tx -> {
+                            assertEquals(tx.rdp("b"), tx.rdp("a"));
+                            return null;
+                        });
                     }
                     return null;
                 });
@@ -116,9 +119,11 @@ class SpaceActionTest {
         }
 
         @Test void ordinaryTakeAndAtomicClaimsCompeteForEachOccurrence() throws Exception {
-            var b = SpaceAction.<String,Object>builder();
-            var v = b.whenInp("s");
-            var claim = b.out("claimed", v).build();
+            java.util.function.Function<SpaceTxn<String,Object>,Object> claim = tx -> {
+                var value = tx.inp("s");
+                if (value != null) tx.out("claimed", value);
+                return value;
+            };
             var start = new CountDownLatch(1);
             int count = 24;
             for (int i = 0; i < count; i++) sp.out("s", i);
@@ -129,7 +134,7 @@ class SpaceActionTest {
                     boolean ordinary = i % 2 == 0;
                     runs.add(pool.submit(() -> {
                         start.await();
-                        return ordinary ? sp.inp("s") : sp.execute(claim).value(v);
+                        return ordinary ? sp.inp("s") : sp.exec(claim);
                     }));
                 }
                 start.countDown();
@@ -153,10 +158,11 @@ class SpaceActionTest {
             sp.out("s", "first");
             sp.out("s", "second");
             sp.out("d", "before");
-            var b = SpaceAction.<String,Object>builder();
-            var v = b.whenInp("s");
-            b.put("d", v).out("bad", new Object());
-            assertThrows(SpaceError.class, () -> sp.execute(b.build()));
+            assertThrows(SpaceError.class, () -> sp.exec(tx -> {
+                tx.put("d", tx.inp("s"));
+                tx.out("bad", new Object());
+                return null;
+            }));
             assertEquals("first", sp.rdp("s"));
             sp.close();
             sp = open();
@@ -181,7 +187,7 @@ class SpaceActionTest {
                 db.setAutoCommit(false);
                 db.out("manual", "pending");
                 assertThrows(IllegalStateException.class,
-                    () -> db.execute(SpaceAction.<String,Object>builder().put("other","new").build()));
+                    () -> db.exec(tx -> { tx.put("other", "new"); return null; }));
                 db.rollback();
                 db.setAutoCommit(true);
             }
@@ -203,21 +209,20 @@ class SpaceActionTest {
             });
             try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
                 var waiter = pool.submit(() -> sp.rd("q", 5000));
-                var b = SpaceAction.<String,Object>builder();
-                b.push("q", "gone");
-                b.inp("q");
-                sp.execute(b.out("q", "live").put("state", "complete").build());
+                sp.exec(tx -> {
+                    tx.push("q", "gone");
+                    tx.inp("q");
+                    tx.out("q", "live");
+                    tx.put("state", "complete");
+                    return null;
+                });
                 assertEquals("live", waiter.get(6, TimeUnit.SECONDS));
             }
             assertEquals(List.of("live"), notices);
         }
 
-    @Test void invalidBindingsAndUnsupportedBackendsFailExplicitly() {
-        var a = SpaceAction.<String,String>builder();
-        var v = a.whenRdp("x");
-        var b = SpaceAction.<String,String>builder();
-        assertThrows(IllegalArgumentException.class, () -> b.out("x", v));
-        assertThrows(IllegalStateException.class, () -> a.whenInp("other"));
-        assertThrows(UnsupportedOperationException.class, () -> new TSpace<String,String>().execute(a.build()));
+    @Test void unsupportedBackendRejectsBeforeInvokingCallback() {
+        assertThrows(UnsupportedOperationException.class,
+            () -> new TSpace<String,String>().exec(tx -> fail("unexpected callback")));
     }
 }

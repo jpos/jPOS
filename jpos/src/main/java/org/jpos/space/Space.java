@@ -43,20 +43,19 @@ package org.jpos.space;
  */
 
 public interface Space<K,V> extends AutoCloseable {
-    /**
-     * Executes the ordered operations together on this space. A missing leading guard returns
-     * an unapplied result. A failure before commit rolls back all effects, including takes.
-     * Only surviving writes are eligible for notification, after commit. Producer lifetimes
-     * apply when surviving writes are installed. The description may be reused concurrently.
-     *
-     * @param action the ordered operations and optional leading guard to execute
-     * @return the outcome of the action and the values observed by any evaluated probes
-     * @throws UnsupportedOperationException if this space cannot provide atomic actions
+    /** A local, at-most-once callback. Queue changes commit on normal return.
+     * Use only the supplied transaction view for space operations within the callback.
+     * Keep the callback short. A lock conflict may abort it without retrying user code.
+     * Queue effects roll back on failure before commit. External effects do not.
+     * Surviving writes become eligible for notification after commit.
+     * @param <R> result type
+     * @param body callback accepting a thread-confined view valid only during this invocation
+     * @return the callback result after commit
+     * @throws UnsupportedOperationException if this space cannot execute atomic callbacks
      */
-    default SpaceResult<V> execute(SpaceAction<K,V> action) {
-        throw new UnsupportedOperationException("atomic space actions are unsupported");
+    default <R> R exec(java.util.function.Function<SpaceTxn<K,V>,R> body) {
+        throw new UnsupportedOperationException();
     }
-
     /**
      * Write a new entry into the Space
      * @param key Entry's key

@@ -338,49 +338,47 @@ public class JESpace<K,V> extends Log implements LocalSpace<K,V>, PersistentSpac
         Objects.requireNonNull (key, "key");
         Objects.requireNonNull (value, "value");
     }
+
     @Override
-    public SpaceResult<V> execute(SpaceAction<K,V> action) {
-        Objects.requireNonNull(action);
+    public <R> R exec(java.util.function.Function<SpaceTxn<K,V>,R> body) {
+        ExecScope.checkNesting();
+        Objects.requireNonNull(body);
         var notices = new java.util.ArrayList<Map.Entry<K,V>>();
-        SpaceResult<V> result;
+        R result;
+        boolean interrupted = Thread.interrupted();
         putLock.lock();
         try {
-            result = db(() -> {
-                notices.clear(); // a deadlock retry starts a fresh transaction
-                var config = new TransactionConfig().setSerializableIsolation(true);
-                Transaction txn = dbe.beginTransaction(null, config);
-                boolean committed = false;
-                try {
-                    var outcome = action.evaluate(new SpaceAction.Queues<K,V>() {
-                        public Object queueId(K key) { return key.toString(); }
-                        public V head(K key, boolean take) {
-                            return (V) fetch(txn, key, take);
-                        }
-                        public void clear(K key) { clearKey(txn, key.toString()); }
-                        public void insert(K key, V value, boolean front, long lifetime) {
-                            Ref ref = new Ref(key.toString(), value, lifetime);
-                            if (front) {
-                                pIndex.put(txn, ref);
-                                pIndex.delete(txn, ref.getId());
-                                ref.reverseId();
-                            }
-                            JESpace.this.insert(txn, ref);
-                            notices.add(Map.entry(key, value));
-                        }
-                    });
-                    if (outcome.applied()) {
-                        txn.commit();
-                        committed = true;
+            var config = new TransactionConfig().setSerializableIsolation(true);
+            Transaction txn = dbe.beginTransaction(null, config);
+            boolean committed = false;
+            try {
+                result = new ExecScope<K,V>(new ExecScope.Queues<K,V>() {
+                    public Object queueId(K key) { return key.toString(); }
+                    public V head(K key, boolean take) {
+                        return (V) fetch(txn, key, take);
                     }
-                    return outcome;
-                } finally {
-                    if (!committed) txn.abort();
-                }
-            });
+                    public void clear(K key) { clearKey(txn, key.toString()); }
+                    public void insert(K key, V value, boolean front, long lifetime) {
+                        Ref ref = new Ref(key.toString(), value, lifetime);
+                        if (front) {
+                            pIndex.put(txn, ref);
+                            pIndex.delete(txn, ref.getId());
+                            ref.reverseId();
+                        }
+                        JESpace.this.insert(txn, ref);
+                        notices.add(Map.entry(key, value));
+                    }
+                }).run(body);
+                txn.commit();
+                committed = true;
+            } finally {
+                if (!committed) txn.abort();
+            }
         } catch (DatabaseException e) {
             throw new SpaceError(e);
         } finally {
             putLock.unlock();
+            if (interrupted) Thread.currentThread().interrupt();
         }
         synchronized (this) { notifyAll(); }
         if (sl != null) notices.forEach(n -> notifyListeners(n.getKey(), n.getValue()));
