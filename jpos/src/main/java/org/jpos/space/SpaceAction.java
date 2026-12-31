@@ -20,14 +20,27 @@ package org.jpos.space;
 
 import java.util.*;
 
-/** Immutable ordered description of one action on ordinary keys in a single space. */
+/**
+ * Immutable ordered description of one action on ordinary keys in a single space.
+ *
+ * @param <K> the space key type
+ * @param <V> the space value type
+ */
 public final class SpaceAction<K,V> {
-    /** A result slot for a particular probe, including an unsuccessful probe. */
+    /**
+     * A result slot for a particular probe, including an unsuccessful probe.
+     *
+     * @param <V> the space value type
+     */
     public static sealed class Probe<V> permits Binding {
         private Probe() { }
     }
 
-    /** A successful leading guard supplies a non-null operand for subsequent writes. */
+    /**
+     * A successful leading guard supplies a non-null operand for subsequent writes.
+     *
+     * @param <V> the space value type
+     */
     public static final class Binding<V> extends Probe<V> {
         private Binding() { }
     }
@@ -44,12 +57,28 @@ public final class SpaceAction<K,V> {
         keys = Collections.unmodifiableSet(distinct);
     }
 
-    /** All keys declared by this action, in order of first use. */
+    /**
+     * All keys declared by this action, in order of first use.
+     *
+     * @return the distinct keys in declaration order
+     */
     public Set<K> keys() { return keys; }
 
+    /**
+     * Creates an empty action builder.
+     *
+     * @param <K> the space key type
+     * @param <V> the space value type
+     * @return the new builder
+     */
     public static <K,V> Builder<K,V> builder() { return new Builder<>(); }
 
-    /** Builds a reusable description. Keys and literal values must remain stable during execution. */
+    /**
+     * Builds a reusable description. Keys and literal values must remain stable during execution.
+     *
+     * @param <K> the space key type
+     * @param <V> the space value type
+     */
     public static final class Builder<K,V> {
         private final List<Step<K,V>> steps = new ArrayList<>();
         private Binding<V> guard;
@@ -71,10 +100,22 @@ public final class SpaceAction<K,V> {
             return binding;
         }
 
-        /** Try to take the head. An empty queue skips the body. */
+        /**
+         * Try to take the head. An empty queue skips the body.
+         *
+         * @param key the queue key
+         * @return a binding to the head observed when the guard succeeds
+         * @throws IllegalStateException if another operation has already been declared
+         */
         public Binding<V> whenInp(K key) { return guard(Op.WHEN_INP, key); }
 
-        /** Try to read the head. An empty queue skips the body. */
+        /**
+         * Try to read the head. An empty queue skips the body.
+         *
+         * @param key the queue key
+         * @return a binding to the head observed when the guard succeeds
+         * @throws IllegalStateException if another operation has already been declared
+         */
         public Binding<V> whenRdp(K key) { return guard(Op.WHEN_RDP, key); }
 
         private Probe<V> probe(Op op, K key) {
@@ -83,31 +124,72 @@ public final class SpaceAction<K,V> {
             return result;
         }
 
-        /** Take the current head, returning an optional result without guarding later operations. */
+        /**
+         * Take the current head, returning an optional result without guarding later operations.
+         *
+         * @param key the queue key
+         * @return a handle for retrieving the probe result after execution
+         */
         public Probe<V> inp(K key) { return probe(Op.INP, key); }
 
-        /** Read the current head, returning an optional result without guarding later operations. */
+        /**
+         * Read the current head, returning an optional result without guarding later operations.
+         *
+         * @param key the queue key
+         * @return a handle for retrieving the probe result after execution
+         */
         public Probe<V> rdp(K key) { return probe(Op.RDP, key); }
 
-        /** Remove every occurrence for this key at this point in the sequence. */
+        /**
+         * Remove every occurrence for this key at this point in the sequence.
+         *
+         * @param key the queue key
+         * @return this builder
+         */
         public Builder<K,V> wipe(K key) {
             add(Op.WIPE, key, null, null, 0);
             return this;
         }
 
-        /** Append the supplied value. */
+        /**
+         * Append the supplied value.
+         *
+         * @param key the queue key
+         * @param value the non-null value to write
+         * @return this builder
+         */
         public Builder<K,V> out(K key, V value) { return out(key, value, 0); }
 
-        /** Append the supplied value, leased for the given milliseconds when positive. */
+        /**
+         * Append the supplied value, leased for the given milliseconds when positive.
+         *
+         * @param key the queue key
+         * @param value the non-null value to write
+         * @param lifetime the lease duration in milliseconds, or a nonpositive value for an unleased entry
+         * @return this builder
+         */
         public Builder<K,V> out(K key, V value, long lifetime) {
             add(Op.OUT, key, Objects.requireNonNull(value, "value"), null, lifetime);
             return this;
         }
 
-        /** Append the guarded value. */
+        /**
+         * Append the guarded value.
+         *
+         * @param key the queue key
+         * @param value the binding supplied by this builder's leading guard
+         * @return this builder
+         */
         public Builder<K,V> out(K key, Binding<V> value) { return out(key, value, 0); }
 
-        /** Append the guarded value, leased for the given milliseconds when positive. */
+        /**
+         * Append the guarded value, leased for the given milliseconds when positive.
+         *
+         * @param key the queue key
+         * @param value the binding supplied by this builder's leading guard
+         * @param lifetime the lease duration in milliseconds, or a nonpositive value for an unleased entry
+         * @return this builder
+         */
         public Builder<K,V> out(K key, Binding<V> value, long lifetime) {
             Objects.requireNonNull(value, "binding");
             if (value != guard) throw new IllegalArgumentException("binding belongs to another action");
@@ -115,19 +197,45 @@ public final class SpaceAction<K,V> {
             return this;
         }
 
-        /** Prepend the supplied value. */
+        /**
+         * Prepend the supplied value.
+         *
+         * @param key the queue key
+         * @param value the non-null value to write
+         * @return this builder
+         */
         public Builder<K,V> push(K key, V value) { return push(key, value, 0); }
 
-        /** Prepend the supplied value, leased for the given milliseconds when positive. */
+        /**
+         * Prepend the supplied value, leased for the given milliseconds when positive.
+         *
+         * @param key the queue key
+         * @param value the non-null value to write
+         * @param lifetime the lease duration in milliseconds, or a nonpositive value for an unleased entry
+         * @return this builder
+         */
         public Builder<K,V> push(K key, V value, long lifetime) {
             add(Op.PUSH, key, Objects.requireNonNull(value, "value"), null, lifetime);
             return this;
         }
 
-        /** Prepend the guarded value. */
+        /**
+         * Prepend the guarded value.
+         *
+         * @param key the queue key
+         * @param value the binding supplied by this builder's leading guard
+         * @return this builder
+         */
         public Builder<K,V> push(K key, Binding<V> value) { return push(key, value, 0); }
 
-        /** Prepend the guarded value, leased for the given milliseconds when positive. */
+        /**
+         * Prepend the guarded value, leased for the given milliseconds when positive.
+         *
+         * @param key the queue key
+         * @param value the binding supplied by this builder's leading guard
+         * @param lifetime the lease duration in milliseconds, or a nonpositive value for an unleased entry
+         * @return this builder
+         */
         public Builder<K,V> push(K key, Binding<V> value, long lifetime) {
             Objects.requireNonNull(value, "binding");
             if (value != guard) throw new IllegalArgumentException("binding belongs to another action");
@@ -135,19 +243,45 @@ public final class SpaceAction<K,V> {
             return this;
         }
 
-        /** Replace the queue with the supplied value. */
+        /**
+         * Replace the queue with the supplied value.
+         *
+         * @param key the queue key
+         * @param value the non-null value to write
+         * @return this builder
+         */
         public Builder<K,V> put(K key, V value) { return put(key, value, 0); }
 
-        /** Replace the queue with the supplied value, leased for the given milliseconds when positive. */
+        /**
+         * Replace the queue with the supplied value, leased for the given milliseconds when positive.
+         *
+         * @param key the queue key
+         * @param value the non-null value to write
+         * @param lifetime the lease duration in milliseconds, or a nonpositive value for an unleased entry
+         * @return this builder
+         */
         public Builder<K,V> put(K key, V value, long lifetime) {
             add(Op.PUT, key, Objects.requireNonNull(value, "value"), null, lifetime);
             return this;
         }
 
-        /** Replace the queue with the guarded value. */
+        /**
+         * Replace the queue with the guarded value.
+         *
+         * @param key the queue key
+         * @param value the binding supplied by this builder's leading guard
+         * @return this builder
+         */
         public Builder<K,V> put(K key, Binding<V> value) { return put(key, value, 0); }
 
-        /** Replace the queue with the guarded value, leased for the given milliseconds when positive. */
+        /**
+         * Replace the queue with the guarded value, leased for the given milliseconds when positive.
+         *
+         * @param key the queue key
+         * @param value the binding supplied by this builder's leading guard
+         * @param lifetime the lease duration in milliseconds, or a nonpositive value for an unleased entry
+         * @return this builder
+         */
         public Builder<K,V> put(K key, Binding<V> value, long lifetime) {
             Objects.requireNonNull(value, "binding");
             if (value != guard) throw new IllegalArgumentException("binding belongs to another action");
@@ -155,17 +289,51 @@ public final class SpaceAction<K,V> {
             return this;
         }
 
+        /**
+         * Captures the operations declared so far.
+         *
+         * @return an immutable action that can be executed repeatedly
+         */
         public SpaceAction<K,V> build() { return new SpaceAction<>(steps); }
     }
 
     /**
      * Backend adapter bound to a single isolated execution. All mutations, including destructive
      * probes, must be reversible until the implementing space commits.
+     *
+     * @param <K> the space key type
+     * @param <V> the space value type
      */
     public interface Queues<K,V> {
+        /**
+         * Identifies the storage queue addressed by a key.
+         *
+         * @param key the queue key
+         * @return an identifier equal for keys that address the same queue
+         */
         default Object queueId(K key) { return key; }
+        /**
+         * Probes the first live occurrence.
+         *
+         * @param key the queue key
+         * @param take whether to remove the occurrence
+         * @return the head value, or null if the queue is empty
+         */
         V head(K key, boolean take);
+        /**
+         * Removes all occurrences from the queue.
+         *
+         * @param key the queue key
+         */
         void clear(K key);
+        /**
+         * Installs a surviving write.
+         *
+         * @param key the queue key
+         * @param value the value to insert
+         * @param front true to prepend, false to append
+         * @param lifetime the lease duration in milliseconds, or a nonpositive value for an unleased entry
+         */
         void insert(K key, V value, boolean front, long lifetime);
     }
 
@@ -190,6 +358,9 @@ public final class SpaceAction<K,V> {
      * Interpret the description inside the backend's isolation and rollback boundary.
      * Writes that survive the action are inserted in declaration order, with their specified
      * queue ends and lease durations. This method itself neither commits nor sends notifications.
+     *
+     * @param queues the backend adapter for this isolated execution
+     * @return the guard outcome and values observed by the evaluated probes
      */
     public SpaceResult<V> evaluate(Queues<K,V> queues) {
         Map<Probe<V>,V> values = new HashMap<>();

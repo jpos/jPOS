@@ -48,6 +48,9 @@ public interface Space<K,V> extends AutoCloseable {
      * an unapplied result. A failure before commit rolls back all effects, including takes.
      * Only surviving writes are eligible for notification, after commit. Producer lifetimes
      * apply when surviving writes are installed. The description may be reused concurrently.
+     *
+     * @param action the ordered operations and optional leading guard to execute
+     * @return the outcome of the action and the values observed by any evaluated probes
      * @throws UnsupportedOperationException if this space cannot provide atomic actions
      */
     default SpaceResult<V> execute(SpaceAction<K,V> action) {

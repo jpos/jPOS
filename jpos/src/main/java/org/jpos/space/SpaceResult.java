@@ -22,7 +22,11 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
 
-/** Outcome of one execution. Each probe refers to its own occurrence in the description. */
+/**
+ * Outcome of one execution. Each probe refers to its own occurrence in the description.
+ *
+ * @param <V> the space value type
+ */
 public final class SpaceResult<V> {
     private final boolean applied;
     private final Map<SpaceAction.Probe<V>,V> values;
@@ -32,10 +36,20 @@ public final class SpaceResult<V> {
         this.values = Collections.unmodifiableMap(new HashMap<>(values));
     }
 
-    /** False when the leading guard found no live head. */
+    /**
+     * False when the leading guard found no live head.
+     *
+     * @return true if the action applied, false if its guard missed
+     */
     public boolean applied() { return applied; }
 
-    /** Returns the observed value, or null for an empty probe. */
+    /**
+     * Returns the observed value, or null for an empty probe.
+     *
+     * @param probe the result slot from the executed action
+     * @return the observed value, or null if the queue was empty
+     * @throws IllegalArgumentException if this execution did not evaluate the probe
+     */
     public V value(SpaceAction.Probe<V> probe) {
         if (!values.containsKey(probe))
             throw new IllegalArgumentException("probe was not evaluated by this execution");
