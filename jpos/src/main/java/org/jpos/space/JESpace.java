@@ -40,7 +40,7 @@ import com.sleepycat.persist.model.SecondaryKey;
 import com.sleepycat.persist.model.Relationship;
 import java.util.HashSet;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.locks.ReentrantLock;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 
 import org.jpos.iso.ISOUtil;
 import org.jpos.util.Log;
@@ -90,7 +90,7 @@ public class JESpace<K,V> extends Log implements LocalSpace<K,V>, PersistentSpac
     private final boolean allowPackagerMetadata;
     /** Attempts made at an operation that keeps being chosen as a deadlock victim. */
     private static final int MAX_DEADLOCK_ATTEMPTS = 10;
-    private final ReentrantLock putLock = new ReentrantLock();
+    private final ReentrantReadWriteLock queueLock = new ReentrantReadWriteLock();
     /** True for an instance handed out by {@link #getSpace(String, String)}. */
     private volatile boolean shared;
 
@@ -346,7 +346,7 @@ public class JESpace<K,V> extends Log implements LocalSpace<K,V>, PersistentSpac
         var notices = new java.util.ArrayList<Map.Entry<K,V>>();
         R result;
         boolean interrupted = Thread.interrupted();
-        putLock.lock();
+        queueLock.writeLock().lock();
         try {
             var config = new TransactionConfig().setSerializableIsolation(true);
             Transaction txn = dbe.beginTransaction(null, config);
@@ -377,7 +377,7 @@ public class JESpace<K,V> extends Log implements LocalSpace<K,V>, PersistentSpac
         } catch (DatabaseException e) {
             throw new SpaceError(e);
         } finally {
-            putLock.unlock();
+            queueLock.writeLock().unlock();
             if (interrupted) Thread.currentThread().interrupt();
         }
         synchronized (this) { notifyAll(); }
@@ -398,7 +398,7 @@ public class JESpace<K,V> extends Log implements LocalSpace<K,V>, PersistentSpac
         requireEntry (key, value);
         // Replacements are serialized so that two of them cannot both find the key
         // empty; readers and takers are kept out by the transaction.
-        putLock.lock();
+        queueLock.writeLock().lock();
         try {
             db (() -> {
                 Transaction txn = dbe.beginTransaction (null, null);
@@ -417,7 +417,7 @@ public class JESpace<K,V> extends Log implements LocalSpace<K,V>, PersistentSpac
         } catch (Exception e) {
             throw new SpaceError (e);
         } finally {
-            putLock.unlock();
+            queueLock.writeLock().unlock();
         }
         entryAdded (key, value);
     }
@@ -571,11 +571,11 @@ public class JESpace<K,V> extends Log implements LocalSpace<K,V>, PersistentSpac
             return db(() -> fetch(key, false));
         // A take and a multi-key callback may compete for both the primary and
         // secondary index records. Serialize takes with callbacks before entering JE.
-        putLock.lock();
+        queueLock.readLock().lock();
         try {
             return db(() -> fetch(key, true));
         } finally {
-            putLock.unlock();
+            queueLock.readLock().unlock();
         }
     }
     private Object fetch (Object key, boolean remove) throws DatabaseException {
