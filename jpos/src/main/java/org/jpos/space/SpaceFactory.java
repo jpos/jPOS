@@ -68,7 +68,14 @@ import java.util.concurrent.ScheduledThreadPoolExecutor;
  *
  *   // jdbm space named test, storage located in /tmp/test
  *   Space sp = SpaceFactory.getSpace ("jdbm:test:/tmp/test");
+ *   // JE writes each commit to the OS. Recent commits can be lost on host failure.
+ *   Space sp = SpaceFactory.getSpace ("je:tm:/var/lib/jpos/tm,je.txn.durability=WRITE_NO_SYNC");
  * </pre>
+ *
+ * <p>For JE, the local policy alone defaults the replica policy to NO_SYNC and the
+ * acknowledgment policy to SIMPLE_MAJORITY. The full three-part JE value is also
+ * accepted. Configure the shared space on the first lookup of its name. A setting
+ * in the environment's je.properties takes precedence at open time.
  *
  */
 public class SpaceFactory {

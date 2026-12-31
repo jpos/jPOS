@@ -121,6 +121,7 @@ public class JESpace<K,V> extends Log implements LocalSpace<K,V>, PersistentSpac
             allowPackagerMetadata = getBooleanParam("serial.allow-packager-metadata", p, false);
             envConfig.setAllowCreate (true);
             envConfig.setTransactional(true);
+            configureDurability(envConfig, p);
             envConfig.setLockTimeout(getParam("lock.timeout", p, DEFAULT_LOCK_TIMEOUT), TimeUnit.MILLISECONDS);
             envConfig.setTxnTimeout(getParam("txn.timeout", p, DEFAULT_TXN_TIMEOUT), TimeUnit.MILLISECONDS);
             storeConfig.setAllowCreate (true);
@@ -908,6 +909,27 @@ public class JESpace<K,V> extends Log implements LocalSpace<K,V>, PersistentSpac
             p.printf ("%s<key size='%d'>%s</key>\n", indent, count, key);
         else
             p.printf ("%s<key>%s</key>\n", indent, key);
+    }
+
+    private static void configureDurability(EnvironmentConfig config, String[] params) {
+        boolean specified = false;
+        for (int i = 1; i < params.length; i++) {
+            String[] option = params[i].split("=", 2);
+            if (!EnvironmentConfig.TXN_DURABILITY.equals(option[0].trim()))
+                continue;
+            if (specified || option.length != 2)
+                throw new IllegalArgumentException("Expected one je.txn.durability setting with a value");
+            specified = true;
+            // Both the URI and the JE policy use commas. Accept literal commas as well
+            // as an entire value encoded as one parameter with ISOUtil.commaEncode.
+            StringBuilder value = new StringBuilder(option[1].trim());
+            while (i + 1 < params.length && !params[i + 1].contains("="))
+                value.append(',').append(params[++i].trim());
+            String policy = value.toString();
+            if (!policy.matches("[A-Za-z_]+(,[A-Za-z_]+){0,2}"))
+                throw new IllegalArgumentException("Invalid je.txn.durability: " + policy);
+            config.setDurability(Durability.parse(policy));
+        }
     }
 
     private long getParam (String name, String[] params, long defaultValue) {
