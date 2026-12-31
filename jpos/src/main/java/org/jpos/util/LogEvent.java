@@ -520,4 +520,24 @@ public class LogEvent implements AuditLogEventConvertible {
     public Instant getCreatedAt() {
         return createdAt;
     }
+    /**
+     * Makes this event describe the same occurrence as {@code src}: it takes its creation
+     * time, its tags (the {@code trace-id} among them) and its exception flag, and the time
+     * of its first dump.
+     *
+     * <p>If {@code src} has not been dumped yet, this call counts as its first dump: the
+     * time is established on {@code src} now and shared by both events. Source, tag and
+     * payload are not touched.</p>
+     *
+     * @param src the event this one is a copy or snapshot of
+     */
+    protected void copyMetadata (LogEvent src) {
+        synchronized (src.getPayLoad()) {
+            createdAt = src.createdAt;
+            dumpedAt = src.getDumpedAt();
+            hasException = src.hasException;
+            if (src.tags != null)
+                withTags (src.tags);
+        }
+    }
 }

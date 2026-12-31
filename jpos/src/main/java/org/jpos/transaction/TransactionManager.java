@@ -163,6 +163,8 @@ public class TransactionManager
     private Gauge activeSessionsGauge;
     private Counter transactionCounter;
     private boolean freezeLog;
+    /** Trace id of each transaction being processed, by transaction id. */
+    private final Map<Long,String> traceIds = new ConcurrentHashMap<>();
     private UUID uuid = UUID.randomUUID();
 
     @Override
@@ -333,9 +335,11 @@ public class TransactionManager
             abort = false;
             members = new ArrayList<> ();
             iter = getParticipants (DEFAULT_GROUP).iterator();
+            String traceId = getTraceId(id, context);
+            traceIds.put(id, traceId);
             evt = new LogEvent()
               .withSource(log)
-              .withTraceId(getTraceId(id, context));
+              .withTraceId(traceId);
             evt.addMessage(txn);
             evt.addMessage(context);
             prof = new Profiler();
@@ -374,41 +378,47 @@ public class TransactionManager
             else
                 evt.addMessage (t);
         } finally {
-            if (hasStatusListeners) {
-                notifyStatusListeners (
-                  session,
-                  TransactionStatusEvent.State.DONE,
-                  id, "", context);
+            try {
+                if (hasStatusListeners) {
+                    notifyStatusListeners (
+                      session,
+                      TransactionStatusEvent.State.DONE,
+                      id, "", context);
+                }
+                if (evt != null && (action == PREPARED || action == ABORTED || (action == -1 && prof != null))) {
+                    switch (action) {
+                        case PREPARED :
+                            evt.setTag("commit");
+                            break;
+                        case ABORTED :
+                            evt.setTag ("abort");
+                            break;
+                        case -1:
+                            evt.setTag ("undefined");
+                            break;
+                    }
+                    if (getInTransit() > Math.max(maxActiveTransactions, activeSessions.get()) * 100L) {
+                        evt.addMessage("WARNING: IN-TRANSIT TOO HIGH");
+                    }
+                    evt.addMessage (
+                      String.format (" %s, elapsed=%dms",
+                        tmInfo(),
+                        prof.getElapsedInMillis()
+                      )
+                    );
+                    evt.addMessage (prof);
+                    try {
+                        Logger.log(freeze(context, evt, prof));
+                    } catch (Throwable t) {
+                        getLog().error(t);
+                    }
+                }
+                tme.commit();
+            } finally {
+                // whatever a status listener or the logger does, nothing is kept
+                // for a transaction that has ended
+                traceIds.remove(id);
             }
-            if (evt != null && (action == PREPARED || action == ABORTED || (action == -1 && prof != null))) {
-                switch (action) {
-                    case PREPARED :
-                        evt.setTag("commit");
-                        break;
-                    case ABORTED :
-                        evt.setTag ("abort");
-                        break;
-                    case -1:
-                        evt.setTag ("undefined");
-                        break;
-                }
-                if (getInTransit() > Math.max(maxActiveTransactions, activeSessions.get()) * 100L) {
-                    evt.addMessage("WARNING: IN-TRANSIT TOO HIGH");
-                }
-                evt.addMessage (
-                  String.format (" %s, elapsed=%dms",
-                    tmInfo(),
-                    prof.getElapsedInMillis()
-                  )
-                );
-                evt.addMessage (prof);
-                try {
-                    Logger.log(freeze(context, evt, prof));
-                } catch (Throwable t) {
-                    getLog().error(t);
-                }
-            }
-            tme.commit();
         }
     }
 
@@ -639,7 +649,7 @@ public class TransactionManager
                 return ((AbortParticipant)p).prepareForAbort (id, context);
             }
         } catch (Throwable t) {
-            logParticipantWarning("PREPARE-FOR-ABORT: " + id, p, t);
+            logParticipantWarning("PREPARE-FOR-ABORT: " + id, id, context, p, t);
             // The hook started and may hold resources: keep the participant in the
             // transaction so that it receives abort.
             return ABORTED;
@@ -667,7 +677,7 @@ public class TransactionManager
             setThreadName(id, "prepare", p);
             return p.prepare (id, context);
         } catch (Throwable t) {
-            logParticipantWarning("PREPARE: " + id, p, t);
+            logParticipantWarning("PREPARE: " + id, id, context, p, t);
         } finally {
             getParams(p).timers.prepareTimer.record (c.elapsed(), TimeUnit.MILLISECONDS);
             if (metrics != null) {
@@ -692,7 +702,7 @@ public class TransactionManager
             setThreadName(id, "commit", p);
             p.commit(id, context);
         } catch (Throwable t) {
-            logParticipantWarning("COMMIT: " + id, p, t);
+            logParticipantWarning("COMMIT: " + id, id, context, p, t);
         } finally {
             getParams(p).timers.commitTimer.record (c.elapsed(), TimeUnit.MILLISECONDS);
             if (metrics != null)
@@ -715,7 +725,7 @@ public class TransactionManager
             setThreadName(id, "abort", p);
             p.abort(id, context);
         } catch (Throwable t) {
-            logParticipantWarning("ABORT: " + id, p, t);
+            logParticipantWarning("ABORT: " + id, id, context, p, t);
         } finally {
             getParams(p).timers.abortTimer.record (c.elapsed(), TimeUnit.MILLISECONDS);
             if (metrics != null)
@@ -1116,6 +1126,15 @@ public class TransactionManager
         }
         checkTail ();
     }
+    /**
+     * Number of transactions in progress whose trace id is being kept.
+     *
+     * @return trace ids kept
+     */
+    int traceIdCount () {
+        return traceIds.size();
+    }
+
     /**
      * Returns the number of transactions that got an id and have not finished.
      *
@@ -1548,8 +1567,17 @@ public class TransactionManager
         return Caller.shortClassName(p.getClass().getName());
     }
 
-    private void logParticipantWarning(String detail, TransactionParticipant participant, Throwable t) {
-        Logger.log(getLog().createWarn(detail).withTag("participant", getName(participant)).add(t));
+    private void logParticipantWarning(String detail, long id, Serializable context, TransactionParticipant participant, Throwable t) {
+        // The trace id of the transaction, so that the warning can be matched with the
+        // transaction's own event. A participant with a Context contract works on a copy
+        // that may not carry the id, hence the lookup.
+        String traceId = traceIds.get(id);
+        if (traceId == null)
+            traceId = getTraceId(id, context);
+        Logger.log(getLog().createWarn(detail)
+          .withTraceId(traceId)
+          .withTag("participant", getName(participant))
+          .add(t));
     }
 
     private String tmInfo() {

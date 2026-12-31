@@ -267,6 +267,26 @@ whatever the participant returns. Earlier versions still called `select` on a
 participant whose `prepareForAbort` returned `PREPARED`.
 =====
 
+* *freeze-log* +
+When a transaction ends, the transaction manager logs one event with the tag
+`commit`, `abort` or `undefined`. By default (`true`) it logs a snapshot of that
+event (a `FrozenLogEvent`), so that a log listener that writes later, or on
+another thread, is not affected by what the application does next with the
+`Context`. Set it to `false` to log the event itself.
++
+In both modes the record carries the same tags and timing: the `trace-id` taken
+from the `TRACE_ID` entry of the `Context` when the transaction started (or one
+derived from the transaction id if there is none), and a lifespan measured from
+the start of the transaction. The warning logged when a participant throws
+carries that same `trace-id`, so it can be matched with the transaction's record.
++
+[NOTE]
+=====
+The snapshot fixes the text rendering of the event. Its list of payload entries
+is a shallow copy: a structured writer such as `JsonlLogWriter` renders each
+entry, the `Context` among them, as it is at the time it writes.
+=====
+
 
 === TransactionStatusListener
 
