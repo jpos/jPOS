@@ -40,6 +40,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.jpos.transaction.TransactionConstants.*;
@@ -64,7 +65,7 @@ public class TransactionAdmissionTest {
     private static Q2 q2;
     private static Space<String, Context> sp;
 
-    private final String manager;
+    private String manager;
     private final List<String> order = Collections.synchronizedList(new ArrayList<>());
     private final AtomicInteger running = new AtomicInteger();
     private final AtomicInteger highWater = new AtomicInteger();
@@ -77,8 +78,10 @@ public class TransactionAdmissionTest {
     @BeforeAll
     public static void setUp(@TempDir Path deployDir) throws IOException {
         sp = SpaceFactory.getSpace(SPACE);
-        for (int i = 1; i <= 8; i++)
-            deploy(deployDir, "ta-" + i);
+        for (int i = 1; i <= 10; i++)
+            deploy(deployDir, "ta-" + i, TransactionManager.class, 2);
+        deploy(deployDir, "ta-single", TransactionManager.class, 1);
+        deploy(deployDir, "ta-probed", ProbedManager.class, 1);
         q2 = new Q2(deployDir.toString());
         q2.start();
         assertTrue(q2.ready(20000L));
@@ -247,6 +250,66 @@ public class TransactionAdmissionTest {
         assertEquals(2, highWater.get());
     }
 
+    @Test
+    public void idleStopAndStartKeepsTheLimit() throws Exception {
+        manager = "ta-single";
+        TransactionManager tm = tm();
+        Thread.sleep(QUIET);                     // idle: its dispatcher is reading the queue
+
+        tm.stop();
+        tm.start();                              // at once, while that read is still going on
+
+        Txn a = queue("a");
+        a.awaitPrepare();
+        Txn b = queue("b");
+        assertFalse(b.prepareEntered.await(QUIET, TimeUnit.MILLISECONDS), "b started beyond the limit");
+        assertEquals(1, tm.getActiveSessions());
+
+        a.release.countDown();
+        b.awaitPrepare();
+        b.release.countDown();
+        awaitIdle();
+        assertEquals(1, highWater.get());
+    }
+
+    @Test
+    public void stopRequestedJustBeforeTheDispatcherWaitsIsNotMissed() throws Exception {
+        manager = "ta-probed";
+        ProbedManager tm = (ProbedManager) tm();
+        Txn a = queue("a");
+        a.awaitPrepare();
+        Txn b = queue("b");
+        awaitDispatcher(true);
+        Thread.sleep(QUIET);                     // let it settle into its long wait
+
+        // wake the dispatcher with the session still busy and hold it right after it has
+        // found the manager running, before it waits again
+        tm.reached = new CountDownLatch(1);
+        tm.proceed = new CountDownLatch(1);
+        tm.armed.set(true);
+        tm.signalCapacity();
+        assertTrue(tm.reached.await(PATIENCE, TimeUnit.MILLISECONDS), "dispatcher did not check again");
+
+        Thread stopper = new Thread(tm::stop);
+        stopper.start();
+        while (tm.reallyRunning())
+            Thread.sleep(5);
+        stopper.join(QUIET);                     // the stop has been requested, and signalled if it could be
+        tm.proceed.countDown();
+
+        awaitDispatcher(false);                  // within seconds, not at the end of a long wait
+        stopper.join(PATIENCE);
+        assertFalse(stopper.isAlive());
+        assertEquals(1, b.prepareEntered.getCount(), "b started while stopping");
+
+        tm.start();                              // b is still in the queue
+        a.release.countDown();
+        b.awaitPrepare();
+        b.release.countDown();
+        awaitIdle();
+        assertEquals(1, highWater.get());
+    }
+
     // ---------- harness ----------
 
     private TransactionManager tm() throws NameRegistrar.NotFoundException {
@@ -298,15 +361,45 @@ public class TransactionAdmissionTest {
         return false;
     }
 
-    private static void deploy(Path deployDir, String name) throws IOException {
+    private static void deploy(Path deployDir, String name, Class<?> c, int sessions) throws IOException {
         Files.writeString(deployDir.resolve("10_" + name + ".xml"),
-            "<" + name + " class='org.jpos.transaction.TransactionManager'>\n"
+            "<" + name + " class='" + c.getName() + "'>\n"
           + " <property name='queue' value='" + name + "' />\n"
           + " <property name='space' value='" + SPACE + "' />\n"
-          + " <property name='sessions' value='2' />\n"
-          + " <property name='max-sessions' value='2' />\n"
+          + " <property name='sessions' value='" + sessions + "' />\n"
+          + " <property name='max-sessions' value='" + sessions + "' />\n"
           + " <participant class='" + Holder.class.getName() + "' />\n"
           + "</" + name + ">\n");
+    }
+
+    /** Can hold its dispatcher right after a check of running() made while waiting for a session. */
+    public static class ProbedManager extends TransactionManager {
+        final AtomicBoolean armed = new AtomicBoolean();
+        volatile CountDownLatch reached = new CountDownLatch(1);
+        volatile CountDownLatch proceed = new CountDownLatch(0);
+
+        @Override
+        public boolean running() {
+            boolean r = super.running();
+            if (armed.get() && waitingForCapacity() && armed.compareAndSet(true, false)) {
+                reached.countDown();
+                try {
+                    proceed.await(60, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+            return r;
+        }
+
+        boolean reallyRunning() {
+            return super.running();
+        }
+
+        private static boolean waitingForCapacity() {
+            return StackWalker.getInstance().walk(
+              frames -> frames.anyMatch(f -> "awaitCapacity".equals(f.getMethodName())));
+        }
     }
 
     /** One transaction of a test, with the latches that hold it and tell where it is. */
