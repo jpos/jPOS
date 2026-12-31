@@ -106,15 +106,17 @@ public class CryptoEnvironmentProvider implements EnvironmentProvider {
 
             return new String(plaintext, StandardCharsets.UTF_8);
         } catch (IllegalArgumentException e) {
-            log.warn("Failed to decrypt value: invalid Base64 encoding or key length — config=" + config, e);
+            // Log only the failure category: config may be a plaintext secret mistakenly
+            // placed after enc::, so it must never reach logs or exception messages.
+            log.warn("Failed to decrypt value: invalid Base64 encoding or key length");
             throw new RuntimeException("Failed to decrypt value: invalid Base64 encoding or key length", e);
         } catch (Exception e) {
             if (e instanceof RuntimeException) {
                 throw (RuntimeException) e;
             }
-            log.warn("Failed to decrypt value: " + e.getMessage() + " — config=" + config, e);
+            log.warn("Failed to decrypt value: " + e.getClass().getSimpleName());
             throw new RuntimeException(
-                    "Failed to decrypt value: " + e.getClass().getSimpleName() + " — " + e.getMessage(), e);
+                    "Failed to decrypt value: " + e.getClass().getSimpleName(), e);
         }
     }
 
@@ -172,9 +174,10 @@ public class CryptoEnvironmentProvider implements EnvironmentProvider {
         } catch (IllegalArgumentException e) {
             throw e;
         } catch (Exception e) {
-            log.warn("Failed to encrypt value: " + e.getMessage() + " — keyName=" + keyName, e);
+            // Category only, as in get(): the plaintext value is never logged.
+            log.warn("Failed to encrypt value: " + e.getClass().getSimpleName() + " — keyName=" + keyName);
             throw new RuntimeException(
-                    "Failed to encrypt value: " + e.getClass().getSimpleName() + " — " + e.getMessage(), e);
+                    "Failed to encrypt value: " + e.getClass().getSimpleName(), e);
         }
     }
 }

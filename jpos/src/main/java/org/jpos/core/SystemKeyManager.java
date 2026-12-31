@@ -53,9 +53,11 @@ import java.util.Base64;
  * deploy a new process instance with the updated environment variables.
  * </p>
  * <p>
- * Real-time key rotation is possible only by providing a custom
- * {@link KeySupplier} (e.g., one that polls an external secrets manager or
- * KMS on each call). The default supplier does not support this.
+ * Real-time key rotation is possible only with a custom {@link KeySupplier}
+ * installed by code in {@code org.jpos.core} (see
+ * {@link #setKeySupplier(KeySupplier)}, which is package-private). Application
+ * code outside that package cannot install one, so with the default supplier
+ * rotation requires a restart.
  * </p>
  *
  * <h3>Key Naming Convention</h3>
@@ -163,9 +165,9 @@ public class SystemKeyManager {
      * <p>
      * In production, do not call this method. The default supplier loads keys
      * from environment variables only — never from {@code System.getProperty()}.
-     * If real-time key rotation is needed (e.g., polling a KMS), configure it
-     * through your deployment infrastructure by providing a custom supplier
-     * at application startup via the appropriate initialization mechanism.
+     * This method is package-private, so application code outside
+     * {@code org.jpos.core} cannot call it; there is no supported way for an
+     * application to install a custom supplier at startup.
      * </p>
      * <h4>Test Use</h4>
      * <p>
@@ -376,14 +378,14 @@ public class SystemKeyManager {
     /**
           * Returns the SecretKey for the given name, or {@code null} if not found.
           * <p>
-          * This method is called by {@link SystemKeyManager#getKey(String)} for
-          * every key lookup. Implementations should perform a fresh lookup each time —
-          * no caching is expected or required. For real-time key rotation (e.g., polling
-          * an external secrets manager), implement this interface and set it via
-          * {@link SystemKeyManager#setKeySupplier(KeySupplier)}. Note that the default
-          * supplier ({@link EnvKeySupplier}) loads from environment variables, which are
-          * immutable within a running JVM process.
-          * </p>
+           * This method is called by {@link SystemKeyManager#getKey(String)} for
+           * every key lookup. Implementations should perform a fresh lookup each time —
+           * no caching is expected or required. Installing an implementation via
+           * {@link SystemKeyManager#setKeySupplier(KeySupplier)} is package-private and
+           * intended for tests only. Note that the default supplier
+           * ({@link EnvKeySupplier}) loads from environment variables, which are
+           * immutable within a running JVM process.
+           * </p>
           *
           * @param keyName the name of the key to resolve; never {@code null} (null/empty names are normalized by caller)
           * @return the SecretKey for the given name, or {@code null} if not found
@@ -394,8 +396,8 @@ public class SystemKeyManager {
     /**
      * Default KeySupplier that loads keys from environment variables.
      * <p>
-     * This is the production supplier used when no custom supplier is set via
-     * {@link #setKeySupplier(KeySupplier)}. It reads keys from environment variables
+     * This is the production supplier used when no custom (test-only,
+     * package-private) supplier has been installed. It reads keys from environment variables
      * using the naming convention defined by {@link #getEnvVarName(String)}.
      * Environment variables are immutable within a running JVM process; changes
      * require a restart to take effect.

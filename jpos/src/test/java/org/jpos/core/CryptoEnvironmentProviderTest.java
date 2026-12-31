@@ -18,14 +18,20 @@
 
 package org.jpos.core;
 
+import org.jpos.q2.Q2;
+import org.jpos.util.LogEvent;
+import org.jpos.util.LogListener;
+import org.jpos.util.Logger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import javax.crypto.SecretKey;
 import javax.crypto.spec.SecretKeySpec;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -367,6 +373,55 @@ public class CryptoEnvironmentProviderTest {
         // But with an invalid key name pattern like "+abc:" 
         // Note: the test just verifies the method handles arbitrary strings robustly.
         assertRuntimeException(() -> provider.get("+abc:invalidbase64content"));
+    }
+
+    /**
+     * Regression test: a plaintext value mistakenly placed after {@code enc::}
+     * must never be copied into the log or into the thrown exception chain.
+     * Only the failure category may be logged. Covers both error handlers in
+     * {@link CryptoEnvironmentProvider#get(String)}: invalid Base64 and a
+     * valid-Base64 value that fails GCM authentication.
+     */
+    @Test
+    public void testPlaintextSecretDoesNotLeakIntoLogOrException() {
+        CryptoEnvironmentProvider provider = new CryptoEnvironmentProvider();
+
+        // Invalid Base64 (contains characters outside the Base64 alphabet)
+        assertSecretNotLogged(provider, "DUMMY-SECRET!@#12345-XYZ");
+        // Base64-alphabet only, so it decodes but fails GCM authentication
+        assertSecretNotLogged(provider, "DUMMYSECRETPLAINTEXT12345");
+    }
+
+    private void assertSecretNotLogged(CryptoEnvironmentProvider provider, String secret) {
+        List<String> captured = new ArrayList<>();
+        LogListener listener = ev -> {
+            captured.add(ev.toString());
+            return ev;
+        };
+        Logger q2Logger = Logger.getLogger(Q2.LOGGER_NAME);
+        q2Logger.addListener(listener);
+        RuntimeException thrown;
+        try {
+            provider.get(secret);
+            fail("Expected RuntimeException for undecryptable input");
+            return;
+        } catch (RuntimeException e) {
+            thrown = e;
+        } finally {
+            q2Logger.removeListener(listener);
+        }
+
+        assertFalse(captured.isEmpty(), "Expected a warning to be logged");
+        for (String event : captured) {
+            assertFalse(event.contains(secret), "Secret leaked into log: " + event);
+        }
+        assertTrue(captured.stream().anyMatch(e -> e.contains("Failed to decrypt value")),
+                "Log should report only the failure category: " + captured);
+        for (Throwable t = thrown; t != null; t = t.getCause()) {
+            assertFalse(String.valueOf(t.getMessage()).contains(secret),
+                    "Secret leaked into exception message: " + t);
+            assertFalse(t.toString().contains(secret), "Secret leaked into exception: " + t);
+        }
     }
 
     /**

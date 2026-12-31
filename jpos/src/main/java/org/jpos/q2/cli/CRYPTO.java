@@ -24,10 +24,15 @@ import org.jpos.q2.CLICommand;
 import org.jpos.q2.CLIContext;
 
 /**
- * Encrypt a secret using AES-256-GCM
+ * Encrypt a secret using AES-256-GCM, or generate a new encryption key.
  * <p>
- * Usage: crypto "secret"
- * Output: enc::base64-encoded-ciphertext
+ * Usage: crypto generate [keyName]
+ * Usage: crypto encrypt [keyName]
+ * <p>
+ * {@code crypto encrypt} prompts for the secret with a masked input
+ * ({@link CLIContext#readSecurely(String)}); the secret is never taken from
+ * the command line, so it does not appear in the CLI (or shell) history.
+ * Output: {@code enc::[keyname:]base64-encoded-ciphertext}
  */
 public class CRYPTO implements CLICommand {
 
@@ -38,12 +43,12 @@ public class CRYPTO implements CLICommand {
             return;
         }
 
-        String command = args[1];
-
-        if ("generate".equals(command)) {
+        if ("generate".equals(args[1])) {
             handleGenerate(cli, args);
+        } else if ("encrypt".equals(args[1])) {
+            handleEncrypt(cli, args);
         } else {
-            handleEncrypt(cli, command, args);
+            usage(cli);
         }
     }
 
@@ -61,16 +66,29 @@ public class CRYPTO implements CLICommand {
         cli.println("=====================");
     }
 
-    private void handleEncrypt(CLIContext cli, String command, String[] args) {
+    private void handleEncrypt(CLIContext cli, String[] args) {
         String keyName = args.length > 2 ? args[2] : null;
 
-        String encrypted = CryptoEnvironmentProvider.encrypt(command, keyName);
+        if (cli.getReader() == null) {
+            cli.println("crypto encrypt requires an interactive terminal to prompt securely for the secret.");
+            usage(cli);
+            return;
+        }
+        String secret = cli.readSecurely("Enter secret to encrypt: ");
+        if (secret == null) {
+            cli.println("No secret entered.");
+            return;
+        }
+        String encrypted = CryptoEnvironmentProvider.encrypt(secret, keyName);
         cli.println(encrypted);
     }
 
     public void usage(CLIContext cli) {
-        cli.println("Usage: crypto \"secret\" [keyName]");
+        cli.println("Usage: crypto generate [keyName]");
+        cli.println("Usage: crypto encrypt [keyName]");
+        cli.println("crypto generate prints a new AES-256 key and its environment variable name.");
         cli.println("Encrypts a secret using AES-256-GCM authenticated encryption.");
+        cli.println("crypto encrypt prompts securely for the secret; it is never taken from the command line.");
         cli.println("Output format: enc::keyname:base64-encoded-ciphertext");
         cli.println("If keyName is not provided, uses the default key.");
         cli.println("The encrypted value can be used in db.properties with the enc:: prefix.");

@@ -21,6 +21,7 @@ package org.jpos.core;
 import org.jpos.q2.CLI;
 import org.jpos.q2.CLIContext;
 import org.jpos.q2.cli.CRYPTO;
+import org.jline.reader.LineReader;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -29,21 +30,32 @@ import javax.crypto.SecretKey;
 import javax.crypto.spec.SecretKeySpec;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
-import java.io.PrintStream;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 /**
  * Unit tests for the {@link CRYPTO} CLI command.
  * <p>
- * The CRYPTO command allows users to encrypt secrets via the jPOS CLI:
+ * The CRYPTO command supports two separate subcommands:
  * <pre>{@code
- * crypto "my-secret-password"          # encrypt with default key
- * crypto "my-secret-password" db       # encrypt with "db" named key
+ * crypto generate [keyName]            # print a new key and its env var name
+ * crypto encrypt [keyName]             # prompt securely for the secret, print enc::...
  * }</pre>
+ * </p>
+ * <p>
+ * {@code crypto encrypt} never takes the secret as a command-line argument;
+ * it reads it through {@link CLIContext#readSecurely(String)} so the secret
+ * does not appear in CLI/shell history. Tests stub {@link LineReader} to
+ * supply the prompted secret.
  * </p>
  * <h3>Test Key Injection Pattern</h3>
  * <p>
@@ -96,6 +108,23 @@ public class CRYPTOTest {
         return bytes != null ? new SecretKeySpec(bytes, "AES") : null;
     }
 
+    /** Builds a non-interactive CLIContext writing to {@code out}, with an optional reader. */
+    private CLIContext newCli(ByteArrayOutputStream out, LineReader reader) throws Exception {
+        CLI cliObj = new CLI(null, new ByteArrayInputStream(new byte[0]), out, null, false, false);
+        CLIContext.Builder builder = CLIContext.builder().cli(cliObj).out(out);
+        if (reader != null) {
+            builder.reader(reader);
+        }
+        return builder.build();
+    }
+
+    /** A LineReader whose masked readLine returns {@code secret}, as readSecurely() uses. */
+    private LineReader secureReaderReturning(String secret) {
+        LineReader reader = mock(LineReader.class);
+        when(reader.readLine(anyString(), eq('*'))).thenReturn(secret);
+        return reader;
+    }
+
     /**
      * Verifies that the CRYPTO command encrypts a secret and produces output
      * starting with {@code enc::}, which is the prefix used by {@link CryptoEnvironmentProvider}.
@@ -106,28 +135,23 @@ public class CRYPTOTest {
     @Test
     public void testCryptoCommandEncryptsDirectly() throws Exception {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
-        ByteArrayInputStream in = new ByteArrayInputStream(new byte[0]);
-        
-        CLI cliObj = new CLI(null, in, out, null, false, false);
-
-        CLIContext cli = CLIContext.builder()
-                .cli(cliObj)
-                .out(out)
-                .build();
+        LineReader reader = secureReaderReturning("my-secret-password");
+        CLIContext cli = newCli(out, reader);
 
         CRYPTO cmd = new CRYPTO();
-        
-        // args[0] = "crypto", args[1] = "my-secret-password"
-        cmd.exec(cli, new String[]{"crypto", "my-secret-password"});
-        
+
+        // args[0] = "crypto", args[1] = "encrypt"; the secret comes only from the prompt
+        cmd.exec(cli, new String[]{"crypto", "encrypt"});
+
         String output = out.toString().trim();
         assertNotNull(output);
         assertTrue(output.startsWith("enc::"), "Output should start with 'enc::'");
-        
+
         // Decrypt the output to verify the round-trip produces the original input
         CryptoEnvironmentProvider provider = new CryptoEnvironmentProvider();
         String decrypted = provider.get(output.substring(5));
         assertEquals("my-secret-password", decrypted, "Decrypted text should match the CLI input");
+        verify(reader).readLine(anyString(), eq('*'));
     }
 
     /**
@@ -141,28 +165,116 @@ public class CRYPTOTest {
         testKeys.put("db", Base64.getDecoder().decode(base64Key));
 
         ByteArrayOutputStream out = new ByteArrayOutputStream();
-        ByteArrayInputStream in = new ByteArrayInputStream(new byte[0]);
-        
-        CLI cliObj = new CLI(null, in, out, null, false, false);
-
-        CLIContext cli = CLIContext.builder()
-                .cli(cliObj)
-                .out(out)
-                .build();
+        CLIContext cli = newCli(out, secureReaderReturning("my-secret-password"));
 
         CRYPTO cmd = new CRYPTO();
-        
-        // args[0] = "crypto", args[1] = "my-secret-password", args[2] = "db"
-        cmd.exec(cli, new String[]{"crypto", "my-secret-password", "db"});
-        
+
+        // args[0] = "crypto", args[1] = "encrypt", args[2] = "db"
+        cmd.exec(cli, new String[]{"crypto", "encrypt", "db"});
+
         String output = out.toString().trim();
         assertNotNull(output);
         assertTrue(output.startsWith("enc::db:"), "Output should start with 'enc::db:'");
-        
+
         // Decrypt to verify the round-trip produces the original input
         CryptoEnvironmentProvider provider = new CryptoEnvironmentProvider();
         String decrypted = provider.get(output.substring(5));
         assertEquals("my-secret-password", decrypted, "Decrypted text should match the CLI input");
+    }
+
+    /**
+     * The literal value {@code generate} must be encryptable: with the old
+     * {@code crypto <secret>} form it was hijacked by key generation. Now it is
+     * entered only via the secure prompt, so it round-trips as a secret.
+     */
+    @Test
+    public void testEncryptLiteralGenerate() throws Exception {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        CLIContext cli = newCli(out, secureReaderReturning("generate"));
+
+        new CRYPTO().exec(cli, new String[]{"crypto", "encrypt"});
+
+        String output = out.toString().trim();
+        assertTrue(output.startsWith("enc::"), "Should encrypt, not generate a key: " + output);
+        assertFalse(output.contains("Key Generated"));
+        assertEquals("generate",
+                new CryptoEnvironmentProvider().get(output.substring(5)));
+    }
+
+    /**
+     * The secret must be absent from the command line (what CLI/shell history
+     * records) and from the output: only {@code crypto encrypt [keyName]} is
+     * passed as args, the secret arrives via a masked prompt, and the output
+     * is ciphertext only.
+     */
+    @Test
+    public void testEncryptSecretAbsentFromCommandLineAndOutput() throws Exception {
+        String secret = "DUMMY-SECRET-9f8e7d6c";
+        String[] args = {"crypto", "encrypt", "default"};
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        LineReader reader = secureReaderReturning(secret);
+        CLIContext cli = newCli(out, reader);
+
+        new CRYPTO().exec(cli, args);
+
+        assertFalse(String.join(" ", args).contains(secret),
+                "Secret must not appear in the command-line arguments recorded in history");
+        String output = out.toString();
+        assertFalse(output.contains(secret), "Secret must not appear in the output");
+        assertTrue(output.trim().startsWith("enc::"), "Output should be ciphertext: " + output);
+        verify(reader).readLine(anyString(), eq('*'));
+        verify(reader, never()).readLine(anyString());
+    }
+
+    /**
+     * {@code crypto generate [keyName]} remains a separate command and prints
+     * the generated key plus its environment variable name.
+     */
+    @Test
+    public void testCryptoGenerate() throws Exception {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        CLIContext cli = newCli(out, null);
+
+        new CRYPTO().exec(cli, new String[]{"crypto", "generate", "db"});
+
+        String output = out.toString();
+        assertTrue(output.contains("=== Key Generated ==="), output);
+        assertTrue(output.contains("Key Name: db"), output);
+        assertTrue(output.contains("Environment Variable: JPOS_ENCRYPTION_KEY_DB"), output);
+        assertTrue(output.contains("Key (Base64): "), output);
+    }
+
+    /**
+     * Without a reader there is no secure prompt, so {@code crypto encrypt}
+     * must fail gracefully instead of throwing a NullPointerException.
+     */
+    @Test
+    public void testEncryptWithoutReaderShowsUsage() throws Exception {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        CLIContext cli = newCli(out, null);
+
+        new CRYPTO().exec(cli, new String[]{"crypto", "encrypt"});
+
+        String output = out.toString();
+        assertTrue(output.contains("interactive terminal"), output);
+        assertFalse(output.trim().startsWith("enc::"));
+    }
+
+    /**
+     * The old {@code crypto <secret>} form is no longer accepted: a bare
+     * secret argument shows usage and never reaches the output.
+     */
+    @Test
+    public void testOldSecretArgumentFormShowsUsage() throws Exception {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        CLIContext cli = newCli(out, null);
+
+        new CRYPTO().exec(cli, new String[]{"crypto", "my-secret-password"});
+
+        String output = out.toString();
+        assertTrue(output.contains("Usage: crypto generate"), output);
+        assertTrue(output.contains("Usage: crypto encrypt"), output);
+        assertFalse(output.contains("my-secret-password"));
     }
 
     /**
@@ -171,22 +283,16 @@ public class CRYPTOTest {
     @Test
     public void testCryptoCommandTooManyArguments() throws Exception {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
-        ByteArrayInputStream in = new ByteArrayInputStream(new byte[0]);
-        
-        CLI cliObj = new CLI(null, in, out, null, false, false);
-
-        CLIContext cli = CLIContext.builder()
-                .cli(cliObj)
-                .out(out)
-                .build();
+        CLIContext cli = newCli(out, null);
 
         CRYPTO cmd = new CRYPTO();
-        
-        // passing 4 arguments: args[0]="crypto", args[1]="secret", args[2]="db", args[3]="extra"
-        cmd.exec(cli, new String[]{"crypto", "my-secret-password", "db", "extra"});
-        
+
+        // passing 4 arguments: args[0]="crypto", args[1]="encrypt", args[2]="db", args[3]="extra"
+        cmd.exec(cli, new String[]{"crypto", "encrypt", "db", "extra"});
+
         String output = out.toString().trim();
-        assertTrue(output.contains("Usage: crypto"), "Output should contain usage instructions when given too many arguments");
+        assertTrue(output.contains("Usage: crypto generate"),
+                "Output should contain usage instructions when given too many arguments");
     }
 
     /**
