@@ -62,6 +62,8 @@ public class JDBMSpace<K,V> extends TimerTask implements Space<K,V>, PersistentS
     protected static final Map<String,Space> spaceRegistrar = new HashMap<String,Space> ();
     /** Whether mutating operations should commit immediately. */
     protected boolean autoCommit = true;
+    /** True while an exec callback and its writes are in progress. */
+    private boolean execActive;
     /** Space name used for registration. */
     protected String name;
     /** Periodic interval, in milliseconds, between background GC sweeps. */
@@ -146,6 +148,7 @@ public class JDBMSpace<K,V> extends TimerTask implements Space<K,V>, PersistentS
      * @param b true or false
      */
     public synchronized void setAutoCommit (boolean b) {
+        requireOutsideExec();
         this.autoCommit = b;
     }
 
@@ -156,6 +159,7 @@ public class JDBMSpace<K,V> extends TimerTask implements Space<K,V>, PersistentS
         if (!autoCommit)
             throw new IllegalStateException("space has a manual transaction");
         autoCommit = false;
+        execActive = true;
         try {
             var result = new ExecScope<K,V>(new ExecScope.Queues<K,V>() {
                 public V head(K key, boolean take) { return take ? inp(key) : rdp(key); }
@@ -167,9 +171,11 @@ public class JDBMSpace<K,V> extends TimerTask implements Space<K,V>, PersistentS
                     else out(key, value, lifetime);
                 }
             }).run(body);
+            execActive = false;
             commit();
             return result;
         } catch (Throwable failure) {
+            execActive = false;
             // every exceptional exit, whatever its type: a callback written in another JVM
             // language can throw a checked exception without declaring it
             try { rollback(); }
@@ -177,6 +183,7 @@ public class JDBMSpace<K,V> extends TimerTask implements Space<K,V>, PersistentS
             throw failure;
         } finally {
             autoCommit = true;
+            execActive = false;
         }
     }
 
@@ -184,6 +191,7 @@ public class JDBMSpace<K,V> extends TimerTask implements Space<K,V>, PersistentS
      * force commit
      */
     public synchronized void commit () {
+        requireOutsideExec();
         try {
             recman.commit ();
             this.notifyAll ();
@@ -195,6 +203,7 @@ public class JDBMSpace<K,V> extends TimerTask implements Space<K,V>, PersistentS
      * force rollback
      */
     public synchronized void rollback () {
+        requireOutsideExec();
         try {
             long root = htree.getRecid();
             recman.rollback ();
@@ -204,6 +213,12 @@ public class JDBMSpace<K,V> extends TimerTask implements Space<K,V>, PersistentS
             throw new SpaceError (e);
         }
     }
+
+    private void requireOutsideExec() {
+        if (execActive && Thread.holdsLock(this))
+            throw new IllegalStateException("exec callback is running on this thread; use the SpaceTxn view");
+    }
+
     /**
      * close this space - use with care
      */
@@ -360,6 +375,7 @@ public class JDBMSpace<K,V> extends TimerTask implements Space<K,V>, PersistentS
         }
     }
     public synchronized V in (Object key) {
+        requireOutsideExec();
         Object obj;
         while ((obj = inp (key)) == null) {
             try {
@@ -374,6 +390,7 @@ public class JDBMSpace<K,V> extends TimerTask implements Space<K,V>, PersistentS
      * @return value
      */
     public synchronized V in (Object key, long timeout) {
+        requireOutsideExec();
         Object obj;
         LSpace.Deadline deadline = deadline (timeout);
         long remaining;
@@ -393,6 +410,7 @@ public class JDBMSpace<K,V> extends TimerTask implements Space<K,V>, PersistentS
      * @return value
      */
     public synchronized V rd  (Object key) {
+        requireOutsideExec();
         Object obj;
         while ((obj = rdp (key)) == null) {
             try {
@@ -410,6 +428,7 @@ public class JDBMSpace<K,V> extends TimerTask implements Space<K,V>, PersistentS
      * @return value or null
      */
     public synchronized V rd  (Object key, long timeout) {
+        requireOutsideExec();
         Object obj;
         LSpace.Deadline deadline = deadline (timeout);
         long remaining;
@@ -423,6 +442,7 @@ public class JDBMSpace<K,V> extends TimerTask implements Space<K,V>, PersistentS
         return (V) obj;
     }
     public synchronized void nrd  (Object key) {
+        requireOutsideExec();
         while (rdp (key) != null) {
             try {
                 this.wait (NRD_RESOLUTION);
@@ -430,6 +450,7 @@ public class JDBMSpace<K,V> extends TimerTask implements Space<K,V>, PersistentS
         }
     }
     public synchronized V nrd  (Object key, long timeout) {
+        requireOutsideExec();
         Object obj;
         LSpace.Deadline deadline = deadline (timeout);
         long remaining;
@@ -479,6 +500,7 @@ public class JDBMSpace<K,V> extends TimerTask implements Space<K,V>, PersistentS
         }
     }
     public boolean existAny (Object[] keys) {
+        requireOutsideExec();
         for (Object key : keys) {
             if (rdp(key) != null)
                 return true;
@@ -486,6 +508,7 @@ public class JDBMSpace<K,V> extends TimerTask implements Space<K,V>, PersistentS
         return false;
     }
     public boolean existAny (Object[] keys, long timeout) {
+        requireOutsideExec();
         LSpace.Deadline deadline = deadline (timeout);
         long remaining;
         while ((remaining = remaining (deadline)) > 0L) {

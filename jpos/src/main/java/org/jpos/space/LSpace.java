@@ -103,6 +103,7 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
         final Condition isEmpty = lock.newCondition();    // signaled when queue becomes empty (for nrd)
         LinkedList<Object> queue = new LinkedList<>();
         volatile boolean hasExpirable = false;
+        volatile boolean execPending = false;
 
         /**
          * Locks this entry for an operation made on the space itself.
@@ -154,6 +155,12 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
     // Only exec callbacks acquire several entry locks. They run one at a time, to avoid lock-order cycles.
     private final Object execSerial = new Object();
 
+    private void requireOutsideExec() {
+        if (Thread.holdsLock(execSerial))
+            throw new IllegalStateException(
+              "exec callback is running on this thread; use the SpaceTxn view");
+    }
+
 
     @Override
     public <R> R exec(java.util.function.Function<SpaceTxn<K,V>,R> body) {
@@ -176,7 +183,11 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
             void acquire(K key) {
                 if (locked.containsKey(key)) return;
                 while (true) {
-                    KeyEntry e = entries.computeIfAbsent(key, ignored -> new KeyEntry());
+                    KeyEntry e = entries.computeIfAbsent(key, ignored -> {
+                        KeyEntry entry = new KeyEntry();
+                        entry.execPending = true;
+                        return entry;
+                    });
                     e.lock.lock();
                     if (entries.get(key) == e) {
                         locked.put(key, e);
@@ -212,6 +223,7 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
             }).run(body);
             locked.forEach((key, entry) -> {
                 entry.queue = copies.get(key);
+                entry.execPending = false;
                 entry.hasExpirable = entry.queue.stream().anyMatch(Expirable.class::isInstance);
                 if (entry.hasExpirable) registerExpirable(key, 1);
                 else unregisterExpirable(key);
@@ -297,6 +309,7 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
                     }
 
                     op.enqueue(entry, v);
+                    entry.execPending = false;
 
                     if (leased) {
                         entry.hasExpirable = true;
@@ -622,6 +635,7 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
 
     @Override
     public int size(Object key) {
+        requireOutsideExec();
         var jfr = new SpaceEvent("size", "" + key);
         jfr.begin();
 
@@ -666,12 +680,23 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
      * @return true if empty
      */
     public boolean isEmpty() {
-        return entries.isEmpty();
+        requireOutsideExec();
+        for (var e : entries.entrySet()) {
+            if (!e.getValue().execPending)
+                return false;
+        }
+        return true;
     }
 
     @Override
     public Set<K> getKeySet() {
-        return new HashSet<>(entries.keySet());
+        requireOutsideExec();
+        Set<K> result = new HashSet<>();
+        for (var e : entries.entrySet()) {
+            if (!e.getValue().execPending)
+                result.add(e.getKey());
+        }
+        return result;
     }
 
     /** Returns all current keys as a space-separated string.
@@ -679,7 +704,7 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
      */
     public String getKeysAsString() {
         StringBuilder sb = new StringBuilder();
-        Object[] keys = entries.keySet().toArray();
+        Object[] keys = getKeySet().toArray();
         for (int i = 0; i < keys.length; i++) {
             if (i > 0)
                 sb.append(' ');
@@ -693,14 +718,13 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
         var jfr = new SpaceEvent("dump", "");
         jfr.begin();
 
-        int size = entries.size();
+        Object[] keys = getKeySet().toArray();
+        int size = keys.length;
         if (size > MAX_ENTRIES_IN_DUMP * 100) {
             p.printf("%sWARNING - space too big, size=%d%n", indent, size);
             jfr.commit();
             return;
         }
-
-        Object[] keys = entries.keySet().toArray();
 
         int i = 0;
         for (Object key : keys) {
@@ -762,12 +786,14 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
      * @return snapshot map of all entries
      */
     public Map getEntries() {
+        requireOutsideExec();
         Map<K, List> result = new HashMap<>();
         for (var e : entries.entrySet()) {
             KeyEntry entry = e.getValue();
             entry.lock.lock();
             try {
-                result.put(e.getKey(), new LinkedList<>(entry.queue));
+                if (!entry.execPending)
+                    result.put(e.getKey(), new LinkedList<>(entry.queue));
             } finally {
                 entry.lock.unlock();
             }
@@ -780,19 +806,22 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
      * @param entries the entries map to load into this space
      */
     public void setEntries(Map entries) {
-        this.entries.clear();
-        for (var e : (Set<Map.Entry>)entries.entrySet()) {
-            K key =  (K)e.getKey();
-            List<V> list = (List<V>)e.getValue();
-            KeyEntry entry = this.entries.computeIfAbsent(key, k -> new KeyEntry());
-            entry.lock.lock();
-            try {
-                entry.queue.clear();
-                entry.queue.addAll(list);
-                // Conservatively: if replication injects Expirables, caller should also registerExpirable appropriately.
-                // We do not attempt to infer expirables here.
-            } finally {
-                entry.lock.unlock();
+        requireOutsideExec();
+        synchronized (execSerial) {
+            this.entries.clear();
+            for (var e : (Set<Map.Entry>)entries.entrySet()) {
+                K key =  (K)e.getKey();
+                List<V> list = (List<V>)e.getValue();
+                KeyEntry entry = this.entries.computeIfAbsent(key, k -> new KeyEntry());
+                entry.lock.lock();
+                try {
+                    entry.queue.clear();
+                    entry.queue.addAll(list);
+                    // Conservatively: if replication injects Expirables, caller should also registerExpirable appropriately.
+                    // We do not attempt to infer expirables here.
+                } finally {
+                    entry.lock.unlock();
+                }
             }
         }
     }
