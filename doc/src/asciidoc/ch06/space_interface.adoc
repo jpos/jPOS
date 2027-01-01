@@ -105,7 +105,8 @@ A few rules apply:
   ones and anything that would commit, roll back or close the space. They are
   refused with an +IllegalStateException+.
 * Templates are not supported by the view, and a callback cannot start another
-  one, not even on a different space.
+  one. A nested call on the callback thread throws +IllegalStateException+
+  before waiting for the target, including when the target is a different space.
 * The callback is run once and never retried. On a persistent space a lock
   conflict or deadlock is reported to the caller as a +SpaceError+; nothing has
   been changed and the caller may call +exec+ again.

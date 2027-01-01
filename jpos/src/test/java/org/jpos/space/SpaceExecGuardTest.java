@@ -9,6 +9,8 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -18,6 +20,20 @@ import static org.junit.jupiter.api.Assertions.*;
 @Timeout(20)
 class SpaceExecGuardTest {
     @TempDir Path dir;
+
+    @Test
+    void nestedExecRejectsBeforeWaitingForTheJdbmMonitor() throws Exception {
+        try (var origin = new LSpace<String,String>();
+             var target = new JDBMSpace<String,String>("busy", dir.resolve("busy").toString());
+             var workers = Executors.newVirtualThreadPerTaskExecutor()) {
+            synchronized (target) {
+                var rejected = workers.submit(() -> origin.exec(tx ->
+                    assertThrows(IllegalStateException.class, () ->
+                        target.exec(inner -> fail("nested callback was invoked")))));
+                rejected.get(5, TimeUnit.SECONDS);
+            }
+        }
+    }
 
     @Test
     void jdbmCallbackCannotChangeTheCommitModeOrBlock() {

@@ -56,7 +56,8 @@ public interface Space<K,V> extends AutoCloseable {
      * <li>Use only the view inside the callback. Calls on the space itself are not part of
      *     the callback's changes; where they would be lost or would wait on the callback,
      *     the space refuses them with an {@link IllegalStateException}.</li>
-     * <li>A callback cannot start another one, on this or on any other space.</li>
+     * <li>A nested call on the callback thread throws {@link IllegalStateException} before
+     *     waiting for the target space, including when the target is a different space.</li>
      * <li>Keep the callback short: depending on the implementation, other callbacks, the
      *     keys it uses, or all takes and replacements on the space wait until it ends.</li>
      * <li>The callback is never run again on its own. A persistent space that hits a lock

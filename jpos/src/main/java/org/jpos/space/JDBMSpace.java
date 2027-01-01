@@ -153,8 +153,12 @@ public class JDBMSpace<K,V> extends TimerTask implements Space<K,V>, PersistentS
     }
 
     @Override
-    public synchronized <R> R exec(java.util.function.Function<SpaceTxn<K,V>,R> body) {
+    public <R> R exec(java.util.function.Function<SpaceTxn<K,V>,R> body) {
         ExecScope.checkNesting();
+        return execLocked(body);
+    }
+
+    private synchronized <R> R execLocked(java.util.function.Function<SpaceTxn<K,V>,R> body) {
         Objects.requireNonNull(body);
         if (!autoCommit)
             throw new IllegalStateException("space has a manual transaction");
