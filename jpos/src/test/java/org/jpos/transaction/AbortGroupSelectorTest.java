@@ -311,7 +311,7 @@ public class AbortGroupSelectorTest {
             String what = what(CleanupSelector.class, true, trace);
             assertEquals(1, count(trace, "sel:selectForAbort"), what);
             assertEquals(0, count(trace, "sel:select"), what);
-            assertFalse(ran(trace, "cleanup"), what);
+            assertFalse(ran(trace, "normal") || ran(trace, "cleanup"), what);
             assertFalse(trace.contains("after:prepare"), what);
             assertTrue(trace.contains("done:abort"), what);
             assertEquals(1, count(trace, "later:selectForAbort"), what);
