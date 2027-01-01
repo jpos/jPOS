@@ -215,7 +215,7 @@ public class JDBMSpace<K,V> extends TimerTask implements Space<K,V>, PersistentS
     }
 
     private void requireOutsideExec() {
-        if (execActive && Thread.holdsLock(this))
+        if (Thread.holdsLock(this) && execActive)
             throw new IllegalStateException("exec callback is running on this thread; use the SpaceTxn view");
     }
 
@@ -223,6 +223,7 @@ public class JDBMSpace<K,V> extends TimerTask implements Space<K,V>, PersistentS
      * close this space - use with care
      */
     public void close () {
+        requireOutsideExec();
         synchronized (JDBMSpace.class) {
             spaceRegistrar.remove (name);
         }
@@ -579,6 +580,7 @@ public class JDBMSpace<K,V> extends TimerTask implements Space<K,V>, PersistentS
      * removes expired entries
      */
     public void gc () {
+        requireOutsideExec();
         final String GCKEY = "GC$" + Integer.toString (hashCode());
         final long TIMEOUT = 24 * 3600 * 1000;
         Object obj;

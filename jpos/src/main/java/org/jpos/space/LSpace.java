@@ -154,6 +154,8 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
 
     // Only exec callbacks acquire several entry locks. They run one at a time, to avoid lock-order cycles.
     private final Object execSerial = new Object();
+    // Key listings may run during a callback, but must see its membership changes together.
+    private final Object keyPublication = new Object();
 
     private void requireOutsideExec() {
         if (Thread.holdsLock(execSerial))
@@ -223,20 +225,30 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
             }).run(body);
             locked.forEach((key, entry) -> {
                 entry.queue = copies.get(key);
-                entry.execPending = false;
                 entry.hasExpirable = entry.queue.stream().anyMatch(Expirable.class::isInstance);
                 if (entry.hasExpirable) registerExpirable(key, 1);
                 else unregisterExpirable(key);
                 if (!entry.queue.isEmpty()) entry.hasValue.signalAll();
             });
         } finally {
-            locked.forEach((key, entry) -> {
-                try {
-                    postFetchHousekeeping(key, entry);
-                } finally {
-                    entry.lock.unlock();
+            try {
+                synchronized (keyPublication) {
+                    for (KeyEntry entry : locked.values()) {
+                        if (!entry.queue.isEmpty())
+                            entry.execPending = false;
+                        else if (!entry.lock.hasWaiters(entry.hasValue))
+                            entry.execPending = true; // housekeeping will retire this entry
+                    }
                 }
-            });
+            } finally {
+                locked.forEach((key, entry) -> {
+                    try {
+                        postFetchHousekeeping(key, entry);
+                    } finally {
+                        entry.lock.unlock();
+                    }
+                });
+            }
         }
         return result;
     }
@@ -681,22 +693,36 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
      */
     public boolean isEmpty() {
         requireOutsideExec();
-        for (var e : entries.entrySet()) {
-            if (!e.getValue().execPending)
-                return false;
+        synchronized (keyPublication) {
+            for (KeyEntry entry : entries.values()) {
+                if (!entry.execPending)
+                    return false;
+            }
+            return true;
         }
-        return true;
     }
 
     @Override
     public Set<K> getKeySet() {
         requireOutsideExec();
-        Set<K> result = new HashSet<>();
-        for (var e : entries.entrySet()) {
-            if (!e.getValue().execPending)
-                result.add(e.getKey());
+        List<K> keys = new ArrayList<>();
+        collectVisibleKeys(keys, Integer.MAX_VALUE);
+        return new HashSet<>(keys);
+    }
+
+    /** Count all visible keys, retaining only as many as the caller will use. */
+    private int collectVisibleKeys(List<K> keys, int limit) {
+        synchronized (keyPublication) {
+            int count = 0;
+            for (var e : entries.entrySet()) {
+                if (!e.getValue().execPending) {
+                    if (count < limit)
+                        keys.add(e.getKey());
+                    count++;
+                }
+            }
+            return count;
         }
-        return result;
     }
 
     /** Returns all current keys as a space-separated string.
@@ -718,24 +744,20 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
         var jfr = new SpaceEvent("dump", "");
         jfr.begin();
 
-        Object[] keys = getKeySet().toArray();
-        int size = keys.length;
-        if (size > MAX_ENTRIES_IN_DUMP * 100) {
-            p.printf("%sWARNING - space too big, size=%d%n", indent, size);
+        requireOutsideExec();
+        List<K> keys = new ArrayList<>();
+        int displayLimit = MAX_ENTRIES_IN_DUMP + 2; // retain the existing dump truncation point
+        int count = collectVisibleKeys(keys, displayLimit);
+        if (count > MAX_ENTRIES_IN_DUMP * 100) {
+            p.printf("%sWARNING - space too big, size=%d%n", indent, count);
             jfr.commit();
             return;
         }
-
-        int i = 0;
-        for (Object key : keys) {
+        for (K key : keys)
             p.printf("%s<key count='%d'>%s</key>%n", indent, size(key), key);
-            if (i++ > MAX_ENTRIES_IN_DUMP) {
-                p.printf("%s...%n", indent);
-                p.printf("%s...%n", indent);
-                break;
-            }
-        }
-        p.printf("%s key-count: %d%n", indent, keys.length);
+        if (keys.size() == displayLimit)
+            p.printf("%s...%n%s...%n", indent, indent);
+        p.printf("%s key-count: %d%n", indent, count);
 
         int exp0 = expirables[0].size();
         int exp1 = expirables[1].size();
@@ -788,12 +810,14 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
     public Map getEntries() {
         requireOutsideExec();
         Map<K, List> result = new HashMap<>();
-        for (var e : entries.entrySet()) {
-            KeyEntry entry = e.getValue();
+        for (K key : getKeySet()) {
+            KeyEntry entry = entries.get(key);
+            if (entry == null)
+                continue;
             entry.lock.lock();
             try {
-                if (!entry.execPending)
-                    result.put(e.getKey(), new LinkedList<>(entry.queue));
+                if (!entry.execPending && entries.get(key) == entry)
+                    result.put(key, new LinkedList<>(entry.queue));
             } finally {
                 entry.lock.unlock();
             }

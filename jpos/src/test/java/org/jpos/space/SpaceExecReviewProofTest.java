@@ -98,6 +98,80 @@ class SpaceExecReviewProofTest {
         }
     }
 
+    @Test
+    void jdbmMaintenanceCannotCommitAProvisionalTake() {
+        for (boolean close : new boolean[] {false, true}) {
+            String name = "maintenance-" + close;
+            String path = dir.resolve(name).toString();
+            JDBMSpace<String,Object> space = JDBMSpace.getSpace(name, path);
+            try {
+                space.out("ready", "saved");
+                assertThrows(IllegalStateException.class, () -> space.exec(tx -> {
+                    assertEquals("saved", tx.inp("ready"));
+                    if (close) space.close();
+                    else space.gc();
+                    return null;
+                }));
+                assertSame(space, JDBMSpace.getSpace(name, path));
+            } finally {
+                space.close();
+            }
+            try (var reopened = JDBMSpace.getSpace(name, path)) {
+                assertEquals("saved", reopened.inp("ready"));
+                assertNull(reopened.inp("ready"));
+            }
+        }
+    }
+
+    /** A stable key that can pause the writer's next lookup after the callback returns. */
+    private static final class PausingKey {
+        final CountDownLatch reached = new CountDownLatch(1);
+        final CountDownLatch release = new CountDownLatch(1);
+        Thread writer;
+
+        @Override public int hashCode() {
+            if (Thread.currentThread() == writer) {
+                writer = null;
+                reached.countDown();
+                try {
+                    assertTrue(release.await(5, TimeUnit.SECONDS));
+                } catch (InterruptedException e) {
+                    throw new AssertionError(e);
+                }
+            }
+            return 19;
+        }
+    }
+
+    @Test
+    void keyListingsNeverExposePartialPublicationOrReadMisses() throws Exception {
+        for (boolean write : new boolean[] {false, true}) {
+            var last = new PausingKey();
+            try (var space = new LSpace<Object,String>();
+                 var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+                var callback = pool.submit(() -> space.exec(tx -> {
+                    // Only the first key has a pending insert, so the last key's next
+                    // hash lookup occurs while the prepared queue copies are installed.
+                    if (write) tx.out("first", "value");
+                    else tx.rdp("first");
+                    tx.rdp(last);
+                    last.writer = Thread.currentThread();
+                    return null;
+                }));
+                try {
+                    assertTrue(last.reached.await(5, TimeUnit.SECONDS));
+                    assertTrue(space.getKeySet().isEmpty());
+                    assertTrue(space.getEntries().isEmpty());
+                    assertTrue(space.isEmpty());
+                } finally {
+                    last.release.countDown();
+                }
+                callback.get(5, TimeUnit.SECONDS);
+                assertEquals(write ? java.util.Set.of("first") : java.util.Set.of(), space.getKeySet());
+            }
+        }
+    }
+
     private static final class ReentrantValue implements Serializable {
         private final transient Space<String,Object> space;
         private final String label;
