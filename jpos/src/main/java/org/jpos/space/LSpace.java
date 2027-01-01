@@ -773,8 +773,13 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
     }
 
     /**
-     * Non-standard method (required for space replication) - use with care.
-     * @return snapshot map of all entries
+     * Copies the queues for space replication. Each queue is copied under its own lock,
+     * so concurrent changes can cause the result to reflect different points in time.
+     * Callers that need a single point-in-time copy must prevent changes to the space
+     * for the duration of this call.
+     *
+     * @return a map from keys to shallow copies of their queues
+     * @throws IllegalStateException if called from an exec callback on this space
      */
     public Map getEntries() {
         requireOutsideExec();
