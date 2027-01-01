@@ -103,6 +103,23 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
         final Condition isEmpty = lock.newCondition();    // signaled when queue becomes empty (for nrd)
         LinkedList<Object> queue = new LinkedList<>();
         volatile boolean hasExpirable = false;
+
+        /**
+         * Locks this entry for an operation made on the space itself.
+         *
+         * An exec callback holds the lock of every key it has used and works on a private
+         * copy of its queue. An operation made on the space from inside the callback would
+         * act on the queue the copy replaces at commit, and be lost, or wait for a change
+         * that only the callback could make; it is refused instead.
+         */
+        void lockOutsideExec() {
+            lock.lock();
+            if (lock.getHoldCount() > 1) {
+                lock.unlock();
+                throw new IllegalStateException(
+                  "key is in use by the exec callback running on this thread; use the SpaceTxn view");
+            }
+        }
     }
 
 
@@ -134,8 +151,18 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
     }
 
 
-    // Only actions acquire several entry locks. Serialize acquisition to avoid lock-order cycles.
-    private final Object actionAcquisition = new Object();
+    // Only exec callbacks acquire several entry locks. They run one at a time, to avoid lock-order cycles.
+    private final Object execSerial = new Object();
+
+    /**
+     * Refuses a whole-space operation made from inside an exec callback: it would report the
+     * queues the callback is about to replace, or change them under it.
+     */
+    private void requireOutsideExec() {
+        if (Thread.holdsLock(execSerial))
+            throw new IllegalStateException(
+              "exec callback is running on this thread; use the SpaceTxn view");
+    }
 
 
     @Override
@@ -144,7 +171,7 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
         Objects.requireNonNull(body);
         var notices = new ArrayList<Map.Entry<K,V>>();
         R result;
-        synchronized (actionAcquisition) {
+        synchronized (execSerial) {
             result = runExec(body, notices);
         }
         if (sl != null)
@@ -273,7 +300,7 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
             while (true) {
                 KeyEntry entry = entries.computeIfAbsent(key, k -> new KeyEntry());
 
-                entry.lock.lock();
+                entry.lockOutsideExec();
                 try {
                     if (entries.get(key) != entry) {
                         continue;
@@ -397,7 +424,7 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
                 if (entry == null)
                     return;
 
-                entry.lock.lock();
+                entry.lockOutsideExec();
                 try {
                     Object obj = getHead(entry, k, false);
                     if (obj == null) {
@@ -433,7 +460,7 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
                 if (entry == null)
                     return null;
 
-                entry.lock.lock();
+                entry.lockOutsideExec();
                 try {
                     V obj = (V) getHead(entry, k, false);
                     if (obj == null) {
@@ -605,6 +632,7 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
 
     @Override
     public int size(Object key) {
+        requireOutsideExec();
         var jfr = new SpaceEvent("size", "" + key);
         jfr.begin();
 
@@ -649,11 +677,13 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
      * @return true if empty
      */
     public boolean isEmpty() {
+        requireOutsideExec();
         return entries.isEmpty();
     }
 
     @Override
     public Set<K> getKeySet() {
+        requireOutsideExec();
         return new HashSet<>(entries.keySet());
     }
 
@@ -661,6 +691,7 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
      * @return space-separated key list
      */
     public String getKeysAsString() {
+        requireOutsideExec();
         StringBuilder sb = new StringBuilder();
         Object[] keys = entries.keySet().toArray();
         for (int i = 0; i < keys.length; i++) {
@@ -673,6 +704,7 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
 
     @Override
     public void dump(PrintStream p, String indent) {
+        requireOutsideExec();
         var jfr = new SpaceEvent("dump", "");
         jfr.begin();
 
@@ -741,10 +773,16 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
     }
 
     /**
-     * Non-standard method (required for space replication) - use with care.
-     * @return snapshot map of all entries
+     * Copies the queues for space replication. Each queue is copied under its own lock,
+     * so concurrent changes can cause the result to reflect different points in time.
+     * Callers that need a single point-in-time copy must prevent changes to the space
+     * for the duration of this call.
+     *
+     * @return a map from keys to shallow copies of their queues
+     * @throws IllegalStateException if called from an exec callback on this space
      */
     public Map getEntries() {
+        requireOutsideExec();
         Map<K, List> result = new HashMap<>();
         for (var e : entries.entrySet()) {
             KeyEntry entry = e.getValue();
@@ -763,19 +801,22 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
      * @param entries the entries map to load into this space
      */
     public void setEntries(Map entries) {
-        this.entries.clear();
-        for (var e : (Set<Map.Entry>)entries.entrySet()) {
-            K key =  (K)e.getKey();
-            List<V> list = (List<V>)e.getValue();
-            KeyEntry entry = this.entries.computeIfAbsent(key, k -> new KeyEntry());
-            entry.lock.lock();
-            try {
-                entry.queue.clear();
-                entry.queue.addAll(list);
-                // Conservatively: if replication injects Expirables, caller should also registerExpirable appropriately.
-                // We do not attempt to infer expirables here.
-            } finally {
-                entry.lock.unlock();
+        requireOutsideExec();
+        synchronized (execSerial) {     // not while a callback holds entries of the map being replaced
+            this.entries.clear();
+            for (var e : (Set<Map.Entry>)entries.entrySet()) {
+                K key =  (K)e.getKey();
+                List<V> list = (List<V>)e.getValue();
+                KeyEntry entry = this.entries.computeIfAbsent(key, k -> new KeyEntry());
+                entry.lock.lock();
+                try {
+                    entry.queue.clear();
+                    entry.queue.addAll(list);
+                    // Conservatively: if replication injects Expirables, caller should also registerExpirable appropriately.
+                    // We do not attempt to infer expirables here.
+                } finally {
+                    entry.lock.unlock();
+                }
             }
         }
     }
@@ -838,7 +879,7 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
         if (entry == null)
             return null;
 
-        entry.lock.lock();
+        entry.lockOutsideExec();
         try {
             if (entries.get(key) != entry)
                 return null;
@@ -865,7 +906,7 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
         if (entry == null)
             return null;
 
-        entry.lock.lock();
+        entry.lockOutsideExec();
         try {
             if (entries.get(key) != entry)
                 return null;
@@ -1013,7 +1054,7 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
         for (;;) {
             final KeyEntry entry = entries.computeIfAbsent(key, k -> new KeyEntry());
 
-            entry.lock.lock();
+            entry.lockOutsideExec();
             try {
                 if (entries.get(key) != entry)
                     continue;
@@ -1062,7 +1103,7 @@ public class LSpace<K,V> implements LocalSpace<K,V>, Loggeable, Runnable {
         if (entry == null)
             return null;
 
-        entry.lock.lock();
+        entry.lockOutsideExec();
         try {
             if (entries.get(key) != entry)
                 return null;

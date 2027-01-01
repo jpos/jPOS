@@ -29,3 +29,20 @@ An entry written with a positive lifetime is always leased. Expiration is kept
 as a wall-clock time so that it remains meaningful after a restart, while the
 time a consumer is willing to wait is measured as elapsed time.
 ====
+
+The commit durability of the underlying JE environment can be given after the
+path, the first time the space is opened:
+
+[source,java]
+-----
+Space sp = SpaceFactory.getSpace("je:tm:/var/lib/jpos/tm,je.txn.durability=WRITE_NO_SYNC");
+-----
+
++WRITE_NO_SYNC+ hands every commit to the operating system without waiting for
+the disk: commits acknowledged shortly before a host failure can be lost, while
+a crash of the JVM alone loses nothing. The full three-part JE value
+(+SYNC,NO_SYNC,SIMPLE_MAJORITY+ for example) is accepted too. Without the
+option the JE configuration is left as it is. A setting in the environment's
++je.properties+ takes precedence, and since a named space is shared, the
+options of the first lookup are the ones that count.
+

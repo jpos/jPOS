@@ -42,6 +42,8 @@ final class ExecScope<K,V> implements SpaceTxn<K,V> {
     private final Thread owner = Thread.currentThread();
     private boolean open = true;
     private boolean failed;
+    /** What made the first failed operation fail, when it threw; kept for the final report. */
+    private Throwable failure;
 
     ExecScope(Queues<K,V> storage) {
         this.storage = storage;
@@ -56,7 +58,7 @@ final class ExecScope<K,V> implements SpaceTxn<K,V> {
         ACTIVE.set(true);
         try {
             R result = body.apply(this);
-            if (failed) throw new IllegalStateException("transaction operation failed");
+            if (failed) throw failed();
             for (var w : order)
                 if (surviving.contains(w)) storage.insert(w.key, w.value, w.front, w.lifetime);
             return result;
@@ -68,7 +70,7 @@ final class ExecScope<K,V> implements SpaceTxn<K,V> {
 
     private Ends<K,V> access(K key) {
         if (Thread.currentThread() != owner || !open) throw new IllegalStateException("outside exec scope");
-        if (failed) throw new IllegalStateException("transaction operation failed");
+        if (failed) throw failed();
         // Fail closed if validation, dynamic locking or a backend read/clear throws.
         failed = true;
         Objects.requireNonNull(key);
@@ -77,8 +79,24 @@ final class ExecScope<K,V> implements SpaceTxn<K,V> {
         return pending.computeIfAbsent(storage.queueId(key), ignored -> new Ends<>());
     }
 
-    public V inp(K key) { return read(key, true); }
-    public V rdp(K key) { return read(key, false); }
+    private IllegalStateException failed() {
+        return new IllegalStateException("transaction operation failed", failure);
+    }
+
+    /** Runs one operation of the view and remembers why it failed, if it does. */
+    private <T> T op(java.util.function.Supplier<T> operation) {
+        boolean wasFailed = failed;
+        try {
+            return operation.get();
+        } catch (Throwable e) {
+            // a call from outside the scope, or on a scope that had already failed, is not a new failure
+            if (!wasFailed && failed && failure == null) failure = e;
+            throw e;
+        }
+    }
+
+    public V inp(K key) { return op(() -> read(key, true)); }
+    public V rdp(K key) { return op(() -> read(key, false)); }
     private V read(K key, boolean take) {
         var ends = access(key);
         var queue = ends.front;
@@ -96,7 +114,7 @@ final class ExecScope<K,V> implements SpaceTxn<K,V> {
         return value;
     }
 
-    public void wipe(K key) { clear(key, access(key)); failed = false; }
+    public void wipe(K key) { op(() -> { clear(key, access(key)); failed = false; return null; }); }
     private void clear(K key, Ends<K,V> ends) {
         storage.clear(key);
         ends.front.forEach(surviving::remove);
@@ -104,9 +122,9 @@ final class ExecScope<K,V> implements SpaceTxn<K,V> {
         ends.front.clear();
         ends.back.clear();
     }
-    public void put(K k, V v, long t) { write(k, v, t, false, true); }
-    public void push(K k, V v, long t) { write(k, v, t, true, false); }
-    public void out(K k, V v, long t) { write(k, v, t, false, false); }
+    public void put(K k, V v, long t) { op(() -> { write(k, v, t, false, true); return null; }); }
+    public void push(K k, V v, long t) { op(() -> { write(k, v, t, true, false); return null; }); }
+    public void out(K k, V v, long t) { op(() -> { write(k, v, t, false, false); return null; }); }
     private void write(K key, V value, long t, boolean front, boolean replace) {
         var ends = access(key);
         Objects.requireNonNull(value);

@@ -74,3 +74,56 @@ public interface Space<K,V> {
 }
 -------------
 
+=== Atomic callbacks
+
++LSpace+, +JDBMSpace+ and +JESpace+ can run a callback whose changes take effect
+together, or not at all. The callback receives a +SpaceTxn+ view with the
+non-blocking operations (+inp+, +rdp+, +out+, +push+, +put+ and +wipe+) and
+can decide what to do from what it has just read:
+
+[source,java]
+-----
+Payment payment = sp.exec(tx -> {
+    Payment p = tx.inp("READY");
+    if (p != null)
+        tx.out("IN_FLIGHT", p);
+    return p;
+});
+-----
+
+The changes are committed when the callback returns. If it throws, or if one of
+the operations of the view fails (even when the callback catches the
+exception), nothing is changed and +exec+ throws. On a persistent space a
+process that dies in the middle leaves either all of the changes or none.
+
+A few rules apply:
+
+* Use only the view inside the callback. Operations made on the space itself
+  are not part of the callback's changes. +LSpace+ refuses them for the keys
+  the callback has used and for whole-space calls such as +size+, +getKeySet+
+  and +dump+; +JESpace+ refuses all of them; +JDBMSpace+ refuses the blocking
+  ones and anything that would commit, roll back or close the space. They are
+  refused with an +IllegalStateException+.
+* Templates are not supported by the view, and a callback cannot start another
+  one. A nested call on the callback thread throws +IllegalStateException+
+  before waiting for the target, including when the target is a different space.
+* The callback is run once and never retried. On a persistent space a lock
+  conflict or deadlock is reported to the caller as a +SpaceError+; nothing has
+  been changed and the caller may call +exec+ again.
+* Keep the callback short and do external work (I/O, logging, notifications)
+  after +exec+ returns. While it runs, +LSpace+ holds back other callbacks and
+  operations on the keys it has used, +JDBMSpace+ holds back every operation,
+  and +JESpace+ holds back other callbacks and every operation that adds or
+  removes entries.
+* The entries a callback writes are put in place when it commits. An ordinary
+  operation that adds or removes entries while the callback runs waits for it
+  (on +LSpace+, if it is on a key the callback has used), so it finds either
+  none of the callback's changes or all of them.
+* Key listings (+getKeySet+, +dump+) are not part of this guarantee: on
+  +LSpace+ they can show, with no entries, a key that a running callback has
+  used.
+* An entry written with a positive lifetime starts its lifetime when the
+  changes are committed. Zero or a negative lifetime means no expiration.
+* Space listeners are notified, after the commit, about the entries that remain.
+* +TSpace+ and wrappers such as +SpaceInterceptor+ do not support +exec+ and
+  throw +UnsupportedOperationException+.
