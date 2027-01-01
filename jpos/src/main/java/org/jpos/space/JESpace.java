@@ -428,26 +428,29 @@ public class JESpace<K,V> extends Log implements LocalSpace<K,V>, PersistentSpac
         requireOutsideExec ();
         // Replacements are serialized so that two of them cannot both find the key
         // empty; readers and takers are kept out by the transaction.
-        queueLock.writeLock().lock();
         try {
-            db (() -> {
-                Transaction txn = dbe.beginTransaction (null, null);
-                try {
-                    clearKey(txn, key.toString());
-                    insert (txn, new Ref (key.toString(), value, timeout));
-                    txn.commit(); txn = null;
-                    return null;
-                } finally {
-                    if (txn != null)
-                        txn.abort();
-                }
-            });
+            var entry = new PreparedEntry(key.toString(), value);
+            queueLock.writeLock().lock();
+            try {
+                db (() -> {
+                    Transaction txn = dbe.beginTransaction (null, null);
+                    try {
+                        clearKey(txn, entry.key());
+                        insert (txn, new Ref (entry, timeout));
+                        txn.commit(); txn = null;
+                        return null;
+                    } finally {
+                        if (txn != null)
+                            txn.abort();
+                    }
+                });
+            } finally {
+                queueLock.writeLock().unlock();
+            }
         } catch (SpaceError e) {
             throw e;
         } catch (Exception e) {
-            throw new SpaceError (e);
-        } finally {
-            queueLock.writeLock().unlock();
+            throw new SpaceError(e);
         }
         entryAdded (key, value);
     }
