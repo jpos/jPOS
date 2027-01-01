@@ -141,6 +141,11 @@ TransactionManager does not write the context snapshots, the `PREPARING` and
 `COMMITTING` states, the selected groups, nor the range of transaction ids in
 use to the persistent space, which saves those writes when the space is
 file-backed. +
+When recovery is enabled, the manager checks that `persistent-space` supports
+`Space.exec` during initialization, before inspecting recovery bounds or
+admitting transactions. An unsupported space causes a configuration error.
+This requirement applies only to the recovery space. With `recover=false`
+the manager skips the check. +
 When `recover` is true, the TransactionManager keeps in the persistent space
 the range of transaction ids that may be unfinished. On start it replays
 every unfinished transaction in that range: those that were committing get

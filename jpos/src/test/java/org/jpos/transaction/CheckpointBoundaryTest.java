@@ -24,18 +24,37 @@ import com.sun.jdi.event.VMDeathEvent;
 import com.sun.jdi.event.VMDisconnectEvent;
 import java.nio.file.Path;
 import java.util.concurrent.TimeUnit;
+import org.jpos.space.JDBMSpace;
 import org.jpos.space.JESpace;
-import org.junit.jupiter.api.Test;
+import org.jpos.space.Space;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 
-/** Reopens a JE store after abruptly terminating a checkpoint writer. */
+/** Reopens a persistent store after abruptly terminating a checkpoint writer. */
 public class CheckpointBoundaryTest extends TransactionManager {
     static final long ID = 41;
 
-    void worker(String mode, String operation, String point, String path) throws Exception {
+    enum Backend {
+        JE(JESpace.class, "insert", "clearKey"),
+        JDBM(JDBMSpace.class, "out", "inp");
+
+        final Class<?> storage;
+        final String insert;
+        final String clear;
+
+        Backend(Class<?> storage, String insert, String clear) {
+            this.storage = storage;
+            this.insert = insert;
+            this.clear = clear;
+        }
+    }
+
+    void worker(Backend backend, String mode, String operation, String point, String path) throws Exception {
         setName("probe");
-        var store = new JESpace<String,Object>("probe", path);
+        Space<String,Object> store = backend == Backend.JE
+            ? new JESpace<>("probe", path) : JDBMSpace.getSpace("probe", path);
         for (var setting : java.util.Map.of("psp", (Object) store, "doRecover", true).entrySet()) {
             var field = TransactionManager.class.getDeclaredField(setting.getKey());
             field.setAccessible(true);
@@ -72,16 +91,16 @@ public class CheckpointBoundaryTest extends TransactionManager {
     }
 
     // Kill the unmodified candidate after the first key mutation and before the second.
-    static void killDuring(String operation, Path store) throws Exception {
+    static void killDuring(Backend backend, String operation, Path store) throws Exception {
         var connector = Bootstrap.virtualMachineManager().defaultConnector();
         var args = connector.defaultArguments();
         args.get("options").setValue("-cp \"" + System.getProperty("java.class.path") + "\"");
-        args.get("main").setValue("org.jpos.transaction.CheckpointBoundaryTest write " + operation + " during \"" + store + "\"");
+        args.get("main").setValue("org.jpos.transaction.CheckpointBoundaryTest " + backend + " write " + operation + " during \"" + store + "\"");
         var vm = connector.launch(args);
         var process = vm.process();
         try {
             var request = vm.eventRequestManager().createMethodExitRequest();
-            request.addClassFilter("org.jpos.space.JESpace");
+            request.addClassFilter(backend.storage.getName());
             request.enable();
             vm.resume();
             while (true) {
@@ -90,7 +109,7 @@ public class CheckpointBoundaryTest extends TransactionManager {
                 for (var event : events) {
                     check(!(event instanceof VMDeathEvent || event instanceof VMDisconnectEvent), "missed boundary");
                     if (!(event instanceof MethodExitEvent exit)) continue;
-                    if (!exit.method().name().equals(operation.equals("initial") ? "insert" : "clearKey")) continue;
+                    if (!exit.method().name().equals(operation.equals("initial") ? backend.insert : backend.clear)) continue;
                     var frames = exit.thread().frames();
                     if (frames.stream().noneMatch(f -> f.location().method().name().equals("exec"))) continue;
                     if (frames.stream().noneMatch(f -> f.location().method().name().equals(
@@ -106,10 +125,10 @@ public class CheckpointBoundaryTest extends TransactionManager {
         }
     }
 
-    static void child(String mode, String op, String point, Path store, int expected) throws Exception {
+    static void child(Backend backend, String mode, String op, String point, Path store, int expected) throws Exception {
         var process = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin/java").toString(),
                 "-cp", System.getProperty("java.class.path"), CheckpointBoundaryTest.class.getName(),
-                mode, op, point, store.toString()).inheritIO().start();
+                backend.name(), mode, op, point, store.toString()).inheritIO().start();
         try {
             check(process.waitFor(45, TimeUnit.SECONDS) && process.exitValue() == expected, mode + " " + op);
         } finally {
@@ -118,19 +137,20 @@ public class CheckpointBoundaryTest extends TransactionManager {
     }
 
     public static void main(String[] args) throws Exception {
-        new CheckpointBoundaryTest().worker(args[0], args[1], args[2], args[3]);
+        new CheckpointBoundaryTest().worker(Backend.valueOf(args[0]), args[1], args[2], args[3], args[4]);
         System.exit(0);
     }
 
-    @Test
+    @ParameterizedTest
+    @EnumSource(Backend.class)
     @Timeout(180)
-    void recoversWholeCheckpointsAcrossProcessCrashes(@TempDir Path out) throws Exception {
+    void recoversWholeCheckpointsAcrossProcessCrashes(Backend backend, @TempDir Path out) throws Exception {
         for (String op : new String[]{"initial", "purge"}) {
             for (String point : new String[]{"before", "during", "after"}) {
                 Path store = out.resolve(op + "-" + point);
-                if (point.equals("during")) killDuring(op, store);
-                else child("write", op, point, store, 73);
-                child("inspect", op, point, store, 0);
+                if (point.equals("during")) killDuring(backend, op, store);
+                else child(backend, "write", op, point, store, 73);
+                child(backend, "inspect", op, point, store, 0);
             }
         }
     }

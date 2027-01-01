@@ -195,8 +195,15 @@ public class TransactionManager
         doRecover = cfg.getBoolean ("recover", psp instanceof PersistentSpace);
         tail.set(cfg.getLong ("initial-tail", 1));
         head.set(tail.get());
-        if (doRecover)
+        if (doRecover) {
+            try {
+                psp.exec(tx -> null);
+            } catch (UnsupportedOperationException e) {
+                throw new ConfigurationException("Recovery requires Space.exec on persistent-space '"
+                  + cfg.get("persistent-space", this.toString()) + "' (" + psp.getClass().getName() + ")", e);
+            }
             initBounds ();
+        }
         groups = new HashMap<>();
         initParticipants (getPersist());
         initStatusListeners (getPersist());
@@ -1409,27 +1416,24 @@ public class TransactionManager
         jfr.begin();
 
         String contextKey = getKey (CONTEXT, id);
-        synchronized (psp) {
-            if (status != null && psp instanceof JESpace) {
-                psp.exec(tx -> {
-                    if (context == null)
-                        tx.wipe(contextKey);
-                    else
-                        tx.put(contextKey, context);
-                    tx.put(getKey(STATE, id), status);
-                    return null;
-                });
-            } else {
+        if (doRecover && status != null) {
+            psp.exec(tx -> {
+                if (context != null)
+                    tx.put(contextKey, context);
+                else
+                    tx.wipe(contextKey);
+                tx.put(getKey(STATE, id), status);
+                return null;
+            });
+        } else {
+            synchronized (psp) {
                 commitOff (psp);
                 if (context != null)
                     psp.put (contextKey, context);
                 else
                     SpaceUtil.wipe(psp, contextKey);
-
-                if (status != null) {
-                    String stateKey  = getKey (STATE, id);
-                    psp.put (stateKey, status);
-                }
+                if (status != null)
+                    psp.put (getKey(STATE, id), status);
                 commitOn (psp);
             }
         }
@@ -1473,17 +1477,17 @@ public class TransactionManager
         String stateKey   = getKey (STATE, id);
         String contextKey = getKey (CONTEXT, id);
         String groupsKey  = getKey (GROUPS, id);
+        if (doRecover) {
+            psp.exec(tx -> {
+                if (full)
+                    tx.wipe(stateKey);
+                tx.wipe(contextKey);
+                tx.wipe(groupsKey);
+                return null;
+            });
+            return;
+        }
         synchronized (psp) {
-            if (psp instanceof JESpace) {
-                psp.exec(tx -> {
-                    if (full)
-                        tx.wipe(stateKey);
-                    tx.wipe(contextKey);
-                    tx.wipe(groupsKey);
-                    return null;
-                });
-                return;
-            }
             commitOff (psp);
             if (full)
                 SpaceUtil.wipe(psp, stateKey);

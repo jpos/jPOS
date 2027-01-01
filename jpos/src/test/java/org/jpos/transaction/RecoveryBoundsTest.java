@@ -25,6 +25,9 @@ import org.jpos.space.Space;
 import org.jpos.space.SpaceError;
 import org.jpos.space.SpaceFactory;
 import org.jpos.space.SpaceInterceptor;
+import org.jpos.space.SpaceTxn;
+import org.jpos.space.TSpace;
+import java.util.function.Function;
 import org.jpos.util.NameRegistrar;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -131,21 +134,58 @@ public class RecoveryBoundsTest {
         }
     }
 
+    @Test
+    void recoveryRequiresExecBeforeInitializingBounds(@TempDir Path dir) throws Exception {
+        for (boolean recover : new boolean[]{true, false}) {
+            String name = "rb-no-exec-" + recover;
+            var store = new TSpace<String,Object>();
+            NameRegistrar.register("spacelet:" + name, store);
+            Path deployDir = Files.createDirectory(dir.resolve(name));
+            deploy(deployDir, name, recover);
+            Q2 q2 = new Q2(deployDir.toString());
+            try {
+                q2.start();
+                assertTrue(q2.ready(20000L));
+                if (recover) {
+                    assertNull(NameRegistrar.getIfExists(name));
+                } else {
+                    TransactionManager tm = NameRegistrar.get(name);
+                    Context ctx = new Context();
+                    tm.queue(ctx);
+                    assertEquals(Long.valueOf(42L), ctx.get("id", 20000L));
+                }
+                assertTrue(store.getKeySet().isEmpty(), "no recovery metadata should be written");
+            } finally {
+                q2.shutdown(true);
+                NameRegistrar.unregister("spacelet:" + name);
+            }
+        }
+    }
+
     /** A space reachable by name that is neither a LocalSpace nor a JDBMSpace. */
     private static Space<String, Object> opaqueSpace(String name) {
-        Space<String, Object> space = new SpaceInterceptor<>(new LSpace<>());
+        Space<String, Object> space = new SpaceInterceptor<>(new LSpace<String,Object>()) {
+            @Override
+            public <R> R exec(Function<SpaceTxn<String,Object>,R> body) {
+                return sp.exec(body);
+            }
+        };
         NameRegistrar.register("spacelet:" + name, space);
         return space;
     }
 
     private static Path deploy(Path deployDir, String name) throws Exception {
+        return deploy(deployDir, name, true);
+    }
+
+    private static Path deploy(Path deployDir, String name, boolean recover) throws Exception {
         Path descriptor = deployDir.resolve("10_" + name + ".xml");
         Files.writeString(descriptor,
             "<" + name + " class='org.jpos.transaction.TransactionManager'>\n"
           + " <property name='queue' value='" + name + "' />\n"
           + " <property name='space' value='" + SPACE + "' />\n"
           + " <property name='persistent-space' value='spacelet:" + name + "' />\n"
-          + " <property name='recover' value='true' />\n"
+          + " <property name='recover' value='" + recover + "' />\n"
           + " <property name='initial-tail' value='42' />\n"
           + " <participant class='" + Id.class.getName() + "' />\n"
           + "</" + name + ">\n");
