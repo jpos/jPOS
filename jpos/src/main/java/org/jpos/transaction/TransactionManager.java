@@ -27,6 +27,7 @@ import io.micrometer.core.instrument.binder.BaseUnits;
 import org.HdrHistogram.AtomicHistogram;
 import org.jdom2.Attribute;
 import org.jdom2.Element;
+import org.jdom2.Namespace;
 import org.jpos.core.Configuration;
 import org.jpos.core.XmlConfigurable;
 import org.jpos.core.ConfigurationException;
@@ -115,7 +116,8 @@ public class TransactionManager
     public static final long    MAX_WAIT = 15000L;
     /** Configured group-name to participant-list mapping. */
     protected Map<String,List<TransactionParticipant>> groups;
-    private Set<Destroyable> destroyables = new HashSet<>();
+    // by identity: two participants that are equal to each other are still two participants
+    private Set<Destroyable> destroyables = Collections.newSetFromMap(new IdentityHashMap<>());
     private static final List<String> CONTEXT_DECLARATIONS = List.of("requires", "provides", "optional");
     /** Attributes of a reference that replace those of its definition. */
     private static final Set<String> OVERRIDABLE_ATTRIBUTES = Set.of("logger", "realm", "timeout", "max-time");
@@ -124,7 +126,7 @@ public class TransactionManager
     /** Participant definitions by id; only used while the groups are being built. */
     private Map<String,Element> participantDefinitions = Map.of();
     private Metrics metrics;
-    private Map<TransactionParticipant,ParticipantParams> params = new HashMap<>();
+    private Map<TransactionParticipant,ParticipantParams> params = new IdentityHashMap<>();
     private long globalMaxTime;
 
     private Space<String,Object> sp;
@@ -1181,11 +1183,14 @@ public class TransactionManager
         if (ref == null || ref.isBlank ())
             throw invalidParticipant ("participant with a blank ref" + where);
         for (Attribute a : el.getAttributes ()) {
+            // xml:base and the like, as added by XInclude, say nothing about the participant
+            if (Namespace.XML_NAMESPACE.equals (a.getNamespace ()))
+                continue;
             String name = a.getName ();
-            if (a.getNamespaceURI ().isEmpty () && !"ref".equals (name) && !"enabled".equals (name)
-              && !OVERRIDABLE_ATTRIBUTES.contains (name))
+            if (!a.getNamespaceURI ().isEmpty () || (!"ref".equals (name) && !"enabled".equals (name)
+              && !OVERRIDABLE_ATTRIBUTES.contains (name)))
                 throw invalidParticipant ("participant ref '" + ref + "'" + where
-                  + " cannot override '" + name + "'; configure it in the definition");
+                  + " cannot override '" + a.getQualifiedName () + "'; configure it in the definition");
         }
         Element def = participantDefinitions.get (ref);
         if (def == null)
@@ -1211,36 +1216,33 @@ public class TransactionManager
     private TransactionParticipant createReferencedParticipant (Element group, Element ref, Element def)
         throws ConfigurationException
     {
-        boolean overrides = OVERRIDABLE_ATTRIBUTES.stream ().anyMatch (name -> ref.getAttribute (name) != null);
+        // Anything the transaction manager does not read itself, in any namespace, is the participant's.
         boolean ownContent = false;
         for (Element child : ref.getChildren ()) {
-            if (OVERRIDABLE.contains (child.getName ()))
-                overrides = true;
-            else
+            if (!child.getNamespaceURI ().isEmpty () || !OVERRIDABLE.contains (child.getName ()))
                 ownContent = true;
         }
-        Element effective = def;
-        if (overrides) {
-            effective = def.clone ();
-            for (String name : OVERRIDABLE_ATTRIBUTES) {
-                if (ref.getAttribute (name) != null)
-                    effective.setAttribute (name, ref.getAttributeValue (name));
-            }
-            for (String declaration : CONTEXT_DECLARATIONS) {
-                Element replacement = ref.getChild (declaration);
-                if (replacement != null) {
-                    effective.removeChildren (declaration);
-                    effective.addContent (replacement.clone ());
-                }
-            }
-            Set<String> replaced = new HashSet<> ();
-            for (Element property : ref.getChildren ("property"))
-                replaced.add (property.getAttributeValue ("name"));
-            effective.getChildren ("property").removeIf (
-                property -> property.getAttribute ("name") != null && replaced.contains (property.getAttributeValue ("name")));
-            for (Element property : ref.getChildren ("property"))
-                effective.addContent (property.clone ());
+        // Always a copy: a participant is free to change the element it is configured with,
+        // and that must not reach the definition or another reference.
+        Element effective = def.clone ();
+        for (String name : OVERRIDABLE_ATTRIBUTES) {
+            if (ref.getAttribute (name) != null)
+                effective.setAttribute (name, ref.getAttributeValue (name));
         }
+        for (String declaration : CONTEXT_DECLARATIONS) {
+            Element replacement = ref.getChild (declaration);
+            if (replacement != null) {
+                effective.removeChildren (declaration);
+                effective.addContent (replacement.clone ());
+            }
+        }
+        Set<String> replaced = new HashSet<> ();
+        for (Element property : ref.getChildren ("property"))
+            replaced.add (property.getAttributeValue ("name"));
+        effective.getChildren ("property").removeIf (
+            property -> property.getAttribute ("name") != null && replaced.contains (property.getAttributeValue ("name")));
+        for (Element property : ref.getChildren ("property"))
+            effective.addContent (property.clone ());
         TransactionParticipant participant = createParticipant (effective);
         if (ownContent) {
             if (!(participant instanceof XmlConfigurable xml))

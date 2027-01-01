@@ -319,6 +319,68 @@ public class ParticipantDefinitionsTest {
     }
 
     @Test
+    public void participantsThatAreEqualAreStillTrackedOneByOne() throws Exception {
+        String twin = Twin.class.getName();
+        TransactionManager tm = manager("pd-twins",
+            "<participant-definitions>"
+          +   "<participant id='t' class='" + twin + "'><property name='label' value='twin' /></participant>"
+          + "</participant-definitions>"
+          + "<participant ref='t'><requires>ALLOWED</requires></participant>"
+          + "<participant ref='t'><requires>HIDDEN</requires></participant>"
+          + done());
+        tm.init();
+        List<Recorder> twins = created("pd-twins", "twin");
+        assertEquals(2, twins.size());
+        assertEquals(twins.get(0), twins.get(1));
+        tm.start();
+        try {
+            Context ctx = new Context();
+            ctx.put("ALLOWED", "yes");
+            ctx.put("HIDDEN", "yes");
+            run("pd-twins", ctx);
+            assertEquals(List.of("ALLOWED"), twins.get(0).seen);
+            assertEquals(List.of("HIDDEN"), twins.get(1).seen);
+        } finally {
+            tm.stop();
+        }
+        for (Recorder r : twins)
+            assertEquals(1, r.destroyed);
+    }
+
+    @Test
+    public void aParticipantThatChangesItsElementDoesNotAffectOtherReferences() throws Exception {
+        TransactionManager tm = manager("pd-detach",
+            "<participant-definitions>"
+          +   "<participant id='d' class='" + Detaching.class.getName() + "'>"
+          +     "<property name='label' value='detaching' /><mode>defined</mode>"
+          +   "</participant>"
+          + "</participant-definitions>"
+          + "<participant ref='d' /><participant ref='d' /><participant ref='d' realm='x' />");
+        tm.initService();
+        List<Recorder> created = created("pd-detach", "detaching");
+        assertEquals(3, created.size());
+        for (Recorder r : created)
+            assertEquals(List.of("defined"), ((XmlRecorder) r).xml);
+    }
+
+    @Test
+    public void namespacedContentOfAReferenceIsTheParticipants() throws Exception {
+        TransactionManager tm = manager("pd-ns",
+            "<participant-definitions>"
+          +   "<participant id='x' class='" + XmlRecorder.class.getName() + "'>"
+          +     "<property name='label' value='x' /><property name='category' value='defined' /><mode>defined</mode>"
+          +   "</participant>"
+          + "</participant-definitions>"
+          + "<participant ref='x' xmlns:app='urn:app' xml:base='file:/included.xml'>"
+          +   "<app:property name='category' value='ignored' /><mode>placed</mode>"
+          + "</participant>");
+        tm.initService();
+        XmlRecorder x = (XmlRecorder) created("pd-ns", "x").get(0);
+        assertEquals("defined", x.category, "a property in another namespace is not an override");
+        assertEquals(List.of("defined", "placed"), x.xml);
+    }
+
+    @Test
     public void contextDeclarationsOfADefinitionApply() {
         Context ctx = new Context();
         ctx.put("ALLOWED", "yes");
@@ -365,6 +427,9 @@ public class ParticipantDefinitionsTest {
             { "<participant-definitions><participant id='off' enabled='false' /></participant-definitions>", "'off' has no class" },
             { def + "<group name='g'><participant /></group>", "without class or ref in group 'g'" },
             { def + "<participant ref='a' id='x' />", "ref 'a' in the default group cannot override 'id'" },
+            { def + "<participant ref='a' xmlns:app='urn:app' app:realm='x' />", "cannot override 'app:realm'" },
+            { def + "<participant ref='a' xmlns:app='urn:app'><app:property name='x' value='y' /></participant>",
+              "has XML content, but " + P + " is not XmlConfigurable" },
             { def + "<group name='g'><participant ref='a'><mode>x</mode></participant></group>",
               "ref 'a' in group 'g' has XML content, but " + P + " is not XmlConfigurable" },
         };
@@ -567,6 +632,28 @@ public class ParticipantDefinitionsTest {
         @Override
         public void setConfiguration(Element e) {
             xml.add(e.getChildTextTrim("mode"));
+        }
+    }
+
+    /** Removes the mode from the element it is configured with. */
+    public static class Detaching extends XmlRecorder {
+        @Override
+        public void setConfiguration(Element e) {
+            super.setConfiguration(e);
+            e.removeChild("mode");
+        }
+    }
+
+    /** Every instance is equal to every other. */
+    public static class Twin extends Recorder {
+        @Override
+        public boolean equals(Object o) {
+            return o instanceof Twin;
+        }
+
+        @Override
+        public int hashCode() {
+            return 1;
         }
     }
 
