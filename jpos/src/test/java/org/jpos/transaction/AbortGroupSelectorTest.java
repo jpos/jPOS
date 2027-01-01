@@ -20,6 +20,7 @@ package org.jpos.transaction;
 
 import org.jpos.core.Configurable;
 import org.jpos.core.Configuration;
+import org.jpos.iso.ISOUtil;
 import org.jpos.q2.Q2;
 import org.jpos.space.Space;
 import org.jpos.space.SpaceFactory;
@@ -75,8 +76,11 @@ public class AbortGroupSelectorTest {
     public static void setUp(@TempDir Path deployDir) throws IOException {
         sp = SpaceFactory.getSpace(SPACE);
         for (Class<?> selector : SELECTORS) {
-            for (boolean onAbort : new boolean[] { true, false })
+            for (boolean onAbort : new boolean[] { true, false }) {
                 Files.writeString(deployDir.resolve("10_" + queue(selector, onAbort) + ".xml"), descriptor(selector, onAbort));
+                Files.writeString(deployDir.resolve("10_" + forcedQueue(selector, onAbort) + ".xml"),
+                    descriptor(selector, onAbort, 1L));
+            }
         }
         q2 = new Q2(deployDir.toString());
         q2.start();
@@ -135,6 +139,22 @@ public class AbortGroupSelectorTest {
                 assertEquals(AbortParticipant.class.isAssignableFrom(selector), trace.contains("sel:prepareForAbort"), what);
                 // only an AbortParticipant takes part in the abort itself
                 assertEquals(AbortParticipant.class.isAssignableFrom(selector), trace.contains("sel:abort"), what);
+            }
+        }
+    }
+
+    @Test
+    public void forcedAbortSelectsByTransactionState() {
+        for (Class<?> selector : SELECTORS) {
+            for (boolean onAbort : new boolean[] { true, false }) {
+                Context ctx = new Context();
+                ctx.put("first.delay", 50L);
+                List<String> trace = run(forcedQueue(selector, onAbort), ctx);
+                String what = what(selector, onAbort, trace);
+                assertAbortSelection(selector, onAbort, trace);
+                assertFalse(trace.contains("sel:prepare"), what);
+                assertEquals(AbortParticipant.class.isAssignableFrom(selector),
+                    trace.contains("sel:prepareForAbort"), what);
             }
         }
     }
@@ -281,14 +301,36 @@ public class AbortGroupSelectorTest {
         }
     }
 
+    @Test
+    public void nullOrEmptyAbortSelectionAddsNoGroups() {
+        for (String selection : new String[] { null, "", " " }) {
+            Context ctx = new Context();
+            ctx.put("sel.vote", ABORTED | READONLY);
+            ctx.put("sel.selectForAbort", selection == null ? NONE : selection);
+            List<String> trace = run(CleanupSelector.class, true, ctx);
+            String what = what(CleanupSelector.class, true, trace);
+            assertEquals(1, count(trace, "sel:selectForAbort"), what);
+            assertEquals(0, count(trace, "sel:select"), what);
+            assertFalse(ran(trace, "cleanup"), what);
+            assertFalse(trace.contains("after:prepare"), what);
+            assertTrue(trace.contains("done:abort"), what);
+            assertEquals(1, count(trace, "later:selectForAbort"), what);
+            assertTrue(ran(trace, "late-cleanup"), what);
+        }
+    }
+
     // ---------- harness ----------
 
     private static final String NONE = "<null>";
 
     private static List<String> run(Class<?> selector, boolean onAbort, Context ctx) {
+        return run(queue(selector, onAbort), ctx);
+    }
+
+    private static List<String> run(String queue, Context ctx) {
         List<String> trace = Collections.synchronizedList(new ArrayList<>());
         ctx.put(TRACE, trace);
-        sp.out(queue(selector, onAbort), ctx);
+        sp.out(queue, ctx);
         assertNotNull(ctx.get(DONE, 20000L), "transaction did not finish: " + trace);
         synchronized (trace) {
             return new ArrayList<>(trace);
@@ -312,15 +354,23 @@ public class AbortGroupSelectorTest {
         return "ags-" + selector.getSimpleName() + "-" + onAbort;
     }
 
+    private static String forcedQueue(Class<?> selector, boolean onAbort) {
+        return "forced-" + queue(selector, onAbort);
+    }
+
     private static String descriptor(Class<?> selector, boolean onAbort) {
-        String name = queue(selector, onAbort);
+        return descriptor(selector, onAbort, 0L);
+    }
+
+    private static String descriptor(Class<?> selector, boolean onAbort, long selectorMaxTime) {
+        String name = selectorMaxTime > 0 ? forcedQueue(selector, onAbort) : queue(selector, onAbort);
         return "<" + name + " class='org.jpos.transaction.TransactionManager'>\n"
           + " <property name='queue' value='" + name + "' />\n"
           + " <property name='space' value='" + SPACE + "' />\n"
           + " <property name='sessions' value='1' />\n"
           + " <property name='call-selector-on-abort' value='" + onAbort + "' />\n"
           + participant(Plain.class, "first")
-          + participant(selector, "sel")
+          + participant(selector, "sel", selectorMaxTime)
           + participant(Plain.class, "after")
           + participant(CleanupSelector.class, "later")
           + participant(Done.class, "done")
@@ -333,7 +383,15 @@ public class AbortGroupSelectorTest {
     }
 
     private static String participant(Class<?> type, String name) {
-        return " <participant class='" + type.getName() + "'><property name='name' value='" + name + "' /></participant>\n";
+        return participant(type, name, 0L);
+    }
+
+    private static String participant(Class<?> type, String name, long maxTime) {
+        return " <participant class='" + type.getName() + "'"
+          + (maxTime > 0 ? " max-time='" + maxTime + "'" : "")
+          + ">"
+          + "<property name='name' value='" + name + "' />"
+          + "</participant>\n";
     }
 
     // ---------- participants ----------
@@ -359,6 +417,9 @@ public class AbortGroupSelectorTest {
         @Override
         public int prepare(long id, Serializable context) {
             record(context, "prepare");
+            long delay = option(context, "delay", 0L);
+            if (delay > 0)
+                ISOUtil.sleep(delay);
             return option(context, "vote", PREPARED | READONLY);
         }
 
@@ -429,7 +490,8 @@ public class AbortGroupSelectorTest {
             record(context, "selectForAbort");
             if (option(context, "throw", Boolean.FALSE))
                 throw new IllegalStateException("selectForAbort failed");
-            return "sel".equals(name) ? "cleanup" : "late-cleanup";
+            String selection = option(context, "selectForAbort", "sel".equals(name) ? "cleanup" : "late-cleanup");
+            return NONE.equals(selection) ? null : selection;
         }
     }
 
