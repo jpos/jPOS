@@ -93,6 +93,7 @@ public class JESpace<K,V> extends Log implements LocalSpace<K,V>, PersistentSpac
     private final ReentrantReadWriteLock queueLock = new ReentrantReadWriteLock();
     /** True for an instance handed out by {@link #getSpace(String, String)}. */
     private volatile boolean shared;
+    private boolean released;   // guarded by queueLock's write lock
 
     /** Registry mapping space names to their JESpace instances. */
     static final Map<String,Space> spaceRegistrar = 
@@ -504,6 +505,7 @@ public class JESpace<K,V> extends Log implements LocalSpace<K,V>, PersistentSpac
      * @throws DatabaseException on BDB error
      */
     public void gc () throws DatabaseException {
+        requireOutsideExec ();
         if (!gcSem.tryAcquire())
             return;
         try {
@@ -551,22 +553,33 @@ public class JESpace<K,V> extends Log implements LocalSpace<K,V>, PersistentSpac
      * Releases the store of a space created with the constructor, so that it can be
      * opened again. A space obtained from {@link #getSpace(String, String)} or
      * {@link SpaceFactory} is shared by all its users and ignores this call.
+     * A callback or operation in progress is allowed to finish first, and closing
+     * a space that is already closed does nothing.
      */
     public void close () throws DatabaseException {
+        requireOutsideExec ();
         if (shared)
             return;
         release ();
     }
     private void release () throws DatabaseException {
-        gcSem.acquireUninterruptibly();
-        gcTask.cancel(false);
-        while (!gcTask.isDone()) {
-            try {
-                Thread.sleep(500L);
-            } catch (InterruptedException ignored) { }
+        queueLock.writeLock().lock();
+        try {
+            if (released)
+                return;
+            released = true;
+            gcSem.acquireUninterruptibly();     // kept: no collection after the store is closed
+            gcTask.cancel(false);
+            while (!gcTask.isDone()) {
+                try {
+                    Thread.sleep(500L);
+                } catch (InterruptedException ignored) { }
+            }
+            store.close ();
+            dbe.close();
+        } finally {
+            queueLock.writeLock().unlock();
         }
-        store.close ();
-        dbe.close();
     }
 
     /** Returns (or creates) the named JESpace stored at the given path.
@@ -920,6 +933,7 @@ public class JESpace<K,V> extends Log implements LocalSpace<K,V>, PersistentSpac
     }
     
     public void dump(PrintStream p, String indent) {
+        requireOutsideExec ();
         Transaction txn = null;
         EntityCursor<Ref> cursor = null;
         int count = 0;
