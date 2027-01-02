@@ -1146,7 +1146,9 @@ public class TransactionManager
         throws ConfigurationException
     {
         List<TransactionParticipant> group = new ArrayList<>();
-        for (Element el : e.getChildren ("participant")) {
+        // A copy of the list: a participant that detaches the element it is configured with
+        // must not make the one after it disappear from the route.
+        for (Element el : new ArrayList<> (e.getChildren ("participant"))) {
             if (QFactory.isEnabled(el)) {
                 Element def = resolveParticipant(e, el);
                 if (def == el)
@@ -1250,7 +1252,7 @@ public class TransactionManager
                   + ("group".equals (group.getName ()) ?
                       "group '" + QFactory.getAttributeValue (group, "name") + "'" : "the default group")
                   + " has XML content, but " + participant.getClass ().getName () + " is not XmlConfigurable");
-            xml.setConfiguration (ref);
+            xml.setConfiguration (ref.clone ());    // a copy, as with the definition
         }
         return participant;
     }

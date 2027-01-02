@@ -364,6 +364,30 @@ public class ParticipantDefinitionsTest {
     }
 
     @Test
+    public void aParticipantThatDetachesItsElementDoesNotRemoveTheNextOneFromTheRoute() throws Exception {
+        String owner = Owning.class.getName();
+        TransactionManager tm = manager("pd-owning",
+            "<participant-definitions>"
+          +   "<participant id='o' class='" + owner + "'><property name='label' value='ref' /></participant>"
+          + "</participant-definitions>"
+          + "<participant ref='o'><mode>first</mode></participant>"
+          + "<participant ref='o'><mode>second</mode></participant>"
+          + "<participant class='" + owner + "'><property name='label' value='inline' /><mode>third</mode></participant>"
+          + "<participant class='" + owner + "'><property name='label' value='inline' /><mode>fourth</mode></participant>"
+          + done());
+        tm.init();
+        assertEquals(2, created("pd-owning", "ref").size());
+        assertEquals(2, created("pd-owning", "inline").size());
+        tm.start();
+        try {
+            assertEquals(List.of("ref:prepare", "ref:prepare", "inline:prepare", "inline:prepare", "done:prepare"),
+                prepares(run("pd-owning", null, false)));
+        } finally {
+            tm.stop();
+        }
+    }
+
+    @Test
     public void namespacedContentOfAReferenceIsTheParticipants() throws Exception {
         TransactionManager tm = manager("pd-ns",
             "<participant-definitions>"
@@ -641,6 +665,15 @@ public class ParticipantDefinitionsTest {
         public void setConfiguration(Element e) {
             super.setConfiguration(e);
             e.removeChild("mode");
+        }
+    }
+
+    /** Takes the element it is configured with out of its document. */
+    public static class Owning extends XmlRecorder {
+        @Override
+        public void setConfiguration(Element e) {
+            super.setConfiguration(e);
+            e.detach();
         }
     }
 
