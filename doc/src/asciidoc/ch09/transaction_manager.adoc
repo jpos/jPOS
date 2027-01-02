@@ -300,6 +300,100 @@ entry, the `Context` among them, as it is at the time it writes.
 =====
 
 
+[[participant_definitions]]
+=== Participant definitions
+
+A participant that is used in several places of a transaction manager can be
+configured once, under +participant-definitions+, and placed in the default
+route or in a group with +<participant ref="..."/>+:
+
+[source,xml]
+------------
+<txnmgr name="payments" logger="Q2">
+  <property name="queue" value="PAYMENTS"/>
+
+  <participant-definitions>
+    <participant id="audit" class="com.example.Audit" realm="audit">
+      <property name="category" value="payments"/>
+      <requires>REQUEST</requires>
+    </participant>
+  </participant-definitions>
+
+  <participant ref="audit"/>
+  <participant class="com.example.SelectRoute"/>
+
+  <group name="online">
+    <participant class="com.example.Authorize"/>
+    <participant ref="audit"/>
+  </group>
+</txnmgr>
+------------
+
+If the selector chooses +online+, the participants are prepared in this order:
+audit, selector, authorize, audit. A definition is not part of any route by
+itself.
+
+A reference behaves as if the definition had been written in its place:
+
+* Each reference creates its own instance when the transaction manager is
+  initialized, so the two references above are two +Audit+ objects, each
+  configured once, used by every transaction and destroyed once (if
+  +Destroyable+) when the transaction manager stops. A definition that is not
+  referenced, or only by disabled references, is never instantiated.
+* +enabled+ can be set in both places. Set to +false+ in a definition, it
+  removes the participant from every route that refers to it, which is handy
+  for a participant that is switched on and off as a whole (a debug
+  participant, for example, with +enabled="${debug.participant:false}"+). Set
+  to +false+ in a reference, it removes that one use. The participant runs
+  where both are enabled.
+* A definition has an +id+, unique within its transaction manager, and a
+  +class+, and takes everything a participant written in a route takes:
+  properties, +logger+, +realm+, +timeout+, +max-time+, and the +requires+,
+  +provides+ and +optional+ declarations. Two transaction managers can use the
+  same +id+ for different definitions.
+* A reference can adjust the definition for its place in the route. A
+  +property+ in a reference replaces the properties of that name in the
+  definition (all of them, if the name is repeated) and the other properties
+  keep their defined values. A +requires+, +provides+ or +optional+ element in
+  a reference replaces the one in the definition, and so do the +logger+,
+  +realm+, +timeout+ and +max-time+ attributes. Every instance has its own
+  +Configuration+, so one reference never affects another.
+* A reference can have other XML content if the participant implements
+  +XmlConfigurable+. The participant is configured from its definition as
+  usual, and then its +setConfiguration(Element)+ is called a second time with
+  the reference element. What the second call adds or replaces is up to the
+  participant. A reference without such content gets no second call.
+* A reference cannot have a +class+, an +id+ or any other attribute.
+
+[source,xml]
+------------
+<group name="batch">
+  <participant ref="audit" realm="batch-audit" timeout="500">
+    <property name="category" value="batch"/>
+    <requires>REQUEST, BATCH_ID</requires>
+  </participant>
+</group>
+------------
+
+* A participant in a route has either a +class+ or a +ref+, never both.
+
+The transaction manager does not start if a definition has no +id+ or no
++class+, if an +id+ is repeated, or if an enabled participant refers to an
+unknown definition, has both +class+ and +ref+ or neither, has an attribute
+it cannot have, or has XML content for a participant that is
+not +XmlConfigurable+. The error names the transaction manager and the
+definition, reference or group involved. A disabled reference is not checked;
+a disabled definition is.
+
+[NOTE]
+======
+A jPOS version without this feature ignores the +participant-definitions+
+block and fails to initialize the transaction manager at the first enabled
++<participant ref="..."/>+, because that participant has no +class+. A
+descriptor that uses references therefore does not run with some of its
+participants silently missing.
+======
+
 === TransactionStatusListener
 
 It is possible to monitor a TransactionManager by adding a `TransactionListener`

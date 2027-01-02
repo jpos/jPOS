@@ -25,8 +25,11 @@ import io.micrometer.core.instrument.Tags;
 import io.micrometer.core.instrument.Timer;
 import io.micrometer.core.instrument.binder.BaseUnits;
 import org.HdrHistogram.AtomicHistogram;
+import org.jdom2.Attribute;
 import org.jdom2.Element;
+import org.jdom2.Namespace;
 import org.jpos.core.Configuration;
+import org.jpos.core.XmlConfigurable;
 import org.jpos.core.ConfigurationException;
 import org.jpos.log.evt.Txn;
 import org.jpos.metrics.MeterInfo;
@@ -113,9 +116,17 @@ public class TransactionManager
     public static final long    MAX_WAIT = 15000L;
     /** Configured group-name to participant-list mapping. */
     protected Map<String,List<TransactionParticipant>> groups;
-    private Set<Destroyable> destroyables = new HashSet<>();
+    // by identity: two participants that are equal to each other are still two participants
+    private Set<Destroyable> destroyables = Collections.newSetFromMap(new IdentityHashMap<>());
+    private static final List<String> CONTEXT_DECLARATIONS = List.of("requires", "provides", "optional");
+    /** Attributes of a reference that replace those of its definition. */
+    private static final Set<String> OVERRIDABLE_ATTRIBUTES = Set.of("logger", "realm", "timeout", "max-time");
+    /** Children of a reference that replace those of its definition. */
+    private static final Set<String> OVERRIDABLE = Set.of("property", "requires", "provides", "optional");
+    /** Participant definitions by id; only used while the groups are being built. */
+    private Map<String,Element> participantDefinitions = Map.of();
     private Metrics metrics;
-    private Map<TransactionParticipant,ParticipantParams> params = new HashMap<>();
+    private Map<TransactionParticipant,ParticipantParams> params = new IdentityHashMap<>();
     private long globalMaxTime;
 
     private Space<String,Object> sp;
@@ -1056,49 +1067,198 @@ public class TransactionManager
 
     /**
      * Builds the default participant group plus any named {@code <group>}
-     * children from the QBean descriptor.
+     * children from the QBean descriptor, after indexing the participants
+     * defined under {@code <participant-definitions>}.
      *
      * @param config descriptor element
      * @throws ConfigurationException if a group is missing a name, duplicates an
-     *                                existing group, or a participant fails to
-     *                                instantiate
+     *                                existing group, a participant definition or
+     *                                reference is not valid, or a participant
+     *                                fails to instantiate
      */
     protected void initParticipants (Element config)
         throws ConfigurationException
     {
-        groups.put (DEFAULT_GROUP,  initGroup (config));
-        for (Element e : config.getChildren("group")) {
-            String name = QFactory.getAttributeValue (e, "name");
-            if (name == null) 
-                throw new ConfigurationException ("missing group name");
-            if (groups.containsKey(name)) {
-                throw new ConfigurationException (
-                    "Group '" + name + "' already defined"
-                );
+        participantDefinitions = initParticipantDefinitions (config);
+        try {
+            groups.put (DEFAULT_GROUP,  initGroup (config));
+            for (Element e : config.getChildren("group")) {
+                String name = QFactory.getAttributeValue (e, "name");
+                if (name == null)
+                    throw new ConfigurationException ("missing group name");
+                if (groups.containsKey(name)) {
+                    throw new ConfigurationException (
+                        "Group '" + name + "' already defined"
+                    );
+                }
+                groups.put (name, initGroup (e));
             }
-            groups.put (name, initGroup (e));
+        } finally {
+            participantDefinitions = Map.of();
         }
     }
+
+    /**
+     * Indexes the participants defined under {@code <participant-definitions>}.
+     * A definition is only configuration: nothing is instantiated here. A disabled definition
+     * is checked and indexed like any other, so that the references to it remain valid.
+     *
+     * @param config descriptor element
+     * @return the definitions by id
+     * @throws ConfigurationException if a definition has no id or no class, repeats an id,
+     *                                or carries something that belongs in a route
+     */
+    private Map<String,Element> initParticipantDefinitions (Element config)
+        throws ConfigurationException
+    {
+        Map<String,Element> definitions = new HashMap<>();
+        for (Element block : config.getChildren ("participant-definitions")) {
+            for (Element def : block.getChildren ()) {
+                if (!"participant".equals (def.getName ()))
+                    throw invalidParticipant ("unexpected <" + def.getName () + "> in participant-definitions");
+                String id = QFactory.getAttributeValue (def, "id");
+                if (id == null || id.isBlank ())
+                    throw invalidParticipant ("participant definition without an id");
+                if (def.getAttribute ("ref") != null)
+                    throw invalidParticipant ("participant definition '" + id + "' cannot have a ref");
+                String clazz = QFactory.getAttributeValue (def, "class");
+                if (clazz == null || clazz.isBlank ())
+                    throw invalidParticipant ("participant definition '" + id + "' has no class");
+                if (definitions.putIfAbsent (id, def) != null)
+                    throw invalidParticipant ("participant definition '" + id + "' already defined");
+            }
+        }
+        return definitions;
+    }
+
     /**
      * Instantiates the participants declared inside a {@code <group>} element,
-     * skipping any that are explicitly disabled.
+     * skipping any that are explicitly disabled. A participant declared with
+     * {@code ref} is created from the definition it names, as if that definition
+     * had been written in its place; it is skipped if either the reference or
+     * the definition is disabled.
      *
      * @param e group element
      * @return participants in declaration order
-     * @throws ConfigurationException if a participant fails to instantiate
+     * @throws ConfigurationException if a reference is not valid or a participant fails to instantiate
      */
     protected List<TransactionParticipant> initGroup (Element e)
         throws ConfigurationException
     {
         List<TransactionParticipant> group = new ArrayList<>();
-        for (Element el : e.getChildren ("participant")) {
+        // A copy of the list: a participant that detaches the element it is configured with
+        // must not make the one after it disappear from the route.
+        for (Element el : new ArrayList<> (e.getChildren ("participant"))) {
             if (QFactory.isEnabled(el)) {
-                group.add(createParticipant(el));
+                Element def = resolveParticipant(e, el);
+                if (def == el)
+                    group.add(createParticipant(el));
+                else if (QFactory.isEnabled(def))
+                    group.add(createReferencedParticipant(e, el, def));
+                else
+                    getLog().warn ("participant ignored (definition enabled='" + QFactory.getEnabledAttribute(def) + "'): ref=" + el.getAttributeValue("ref"));
             } else {
-                getLog().warn ("participant ignored (enabled='" + QFactory.getEnabledAttribute(el) + "'): " + el.getAttributeValue("class") + "/" + el.getAttributeValue("realm"));
+                String ref = el.getAttributeValue("ref");
+                getLog().warn ("participant ignored (enabled='" + QFactory.getEnabledAttribute(el) + "'): "
+                  + (ref != null ? "ref=" + ref : el.getAttributeValue("class") + "/" + el.getAttributeValue("realm")));
             }
         }
         return group;
+    }
+
+    /**
+     * Returns the element that configures an enabled participant of a route: the element
+     * itself when it names a class, or the definition it refers to.
+     */
+    private Element resolveParticipant (Element group, Element el) throws ConfigurationException {
+        String where = " in " + ("group".equals (group.getName ()) ?
+            "group '" + QFactory.getAttributeValue (group, "name") + "'" : "the default group");
+        boolean hasClass = el.getAttribute ("class") != null;
+        if (el.getAttribute ("ref") == null) {
+            if (!hasClass)
+                throw invalidParticipant ("participant without class or ref" + where);
+            return el;
+        }
+        String ref = QFactory.getAttributeValue (el, "ref");
+        if (hasClass)
+            throw invalidParticipant ("participant with both class and ref '" + ref + "'" + where);
+        if (ref == null || ref.isBlank ())
+            throw invalidParticipant ("participant with a blank ref" + where);
+        for (Attribute a : el.getAttributes ()) {
+            // xml:base and the like, as added by XInclude, say nothing about the participant
+            if (Namespace.XML_NAMESPACE.equals (a.getNamespace ()))
+                continue;
+            String name = a.getName ();
+            if (!a.getNamespaceURI ().isEmpty () || (!"ref".equals (name) && !"enabled".equals (name)
+              && !OVERRIDABLE_ATTRIBUTES.contains (name)))
+                throw invalidParticipant ("participant ref '" + ref + "'" + where
+                  + " cannot override '" + a.getQualifiedName () + "'; configure it in the definition");
+        }
+        Element def = participantDefinitions.get (ref);
+        if (def == null)
+            throw invalidParticipant ("participant ref '" + ref + "'" + where + " is not defined");
+        return def;
+    }
+
+    /**
+     * Creates a participant from its definition, adjusted by what the reference says for this
+     * place in the route:
+     * <ul>
+     *   <li>{@code logger}, {@code realm}, {@code timeout} and {@code max-time} of the reference
+     *       replace the definition's;</li>
+     *   <li>a {@code property} of the reference replaces the properties of that name in the
+     *       definition, and {@code requires}, {@code provides} and {@code optional} replace the
+     *       definition's; the participant is created from the result, so it has a configuration
+     *       of its own;</li>
+     *   <li>any other XML content is given to the participant in a second
+     *       {@link XmlConfigurable#setConfiguration(Element)} call, after the one made with its
+     *       definition.</li>
+     * </ul>
+     */
+    private TransactionParticipant createReferencedParticipant (Element group, Element ref, Element def)
+        throws ConfigurationException
+    {
+        // Anything the transaction manager does not read itself, in any namespace, is the participant's.
+        boolean ownContent = false;
+        for (Element child : ref.getChildren ()) {
+            if (!child.getNamespaceURI ().isEmpty () || !OVERRIDABLE.contains (child.getName ()))
+                ownContent = true;
+        }
+        // Always a copy: a participant is free to change the element it is configured with,
+        // and that must not reach the definition or another reference.
+        Element effective = def.clone ();
+        for (String name : OVERRIDABLE_ATTRIBUTES) {
+            if (ref.getAttribute (name) != null)
+                effective.setAttribute (name, ref.getAttributeValue (name));
+        }
+        for (String declaration : CONTEXT_DECLARATIONS) {
+            Element replacement = ref.getChild (declaration);
+            if (replacement != null) {
+                effective.removeChildren (declaration);
+                effective.addContent (replacement.clone ());
+            }
+        }
+        Set<String> replaced = new HashSet<> ();
+        for (Element property : ref.getChildren ("property"))
+            replaced.add (property.getAttributeValue ("name"));
+        effective.getChildren ("property").removeIf (
+            property -> property.getAttribute ("name") != null && replaced.contains (property.getAttributeValue ("name")));
+        for (Element property : ref.getChildren ("property"))
+            effective.addContent (property.clone ());
+        TransactionParticipant participant = createParticipant (effective);
+        if (ownContent) {
+            if (!(participant instanceof XmlConfigurable xml))
+                throw invalidParticipant ("participant ref '" + QFactory.getAttributeValue (ref, "ref") + "' in "
+                  + ("group".equals (group.getName ()) ?
+                      "group '" + QFactory.getAttributeValue (group, "name") + "'" : "the default group")
+                  + " has XML content, but " + participant.getClass ().getName () + " is not XmlConfigurable");
+            xml.setConfiguration (ref.clone ());    // a copy, as with the definition
+        }
+        return participant;
+    }
+
+    private ConfigurationException invalidParticipant (String detail) {
+        return new ConfigurationException (getName () + ": " + detail);
     }
     /**
      * Instantiates a participant from a {@code <participant>} element,
