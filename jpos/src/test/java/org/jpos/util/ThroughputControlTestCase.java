@@ -163,6 +163,33 @@ public class ThroughputControlTestCase {
         assertEquals(61L, tc.control(), "delay from 40 to 101");
     }
 
+    @Test
+    void firstCallAfterFiveIdleDaysIsNotThrottled() {
+        assertPassesAfterIdle(5000, Duration.ofDays(5));
+    }
+
+    @Test
+    void firstCallAfterTwentyFiveIdleDaysIsNotThrottled() {
+        assertPassesAfterIdle(1000, Duration.ofDays(25));
+    }
+
+    @Test
+    void firstCallAfterAnIdleTimeThatOverflowsALongProductIsNotThrottled() {
+        assertPassesAfterIdle(1_000_000_000, Duration.ofDays(109));
+    }
+
+    private static void assertPassesAfterIdle(int maxPerSecond, Duration idle) {
+        // Clock readings: constructor, first call (entry, check), second call (entry, check).
+        // A throttled second call asks for one more reading and fails.
+        long later = idle.toMillis();
+        PrimitiveIterator.OfLong readings = millis(0L, 0L, 0L, later, later);
+        ThroughputControl tc = new ThroughputControl(
+          new int[] { maxPerSecond }, new int[] { 1000 }, readings::nextLong);
+
+        assertEquals(0L, tc.control(), "first call");
+        assertEquals(0L, tc.control(), "call after the idle time");
+    }
+
     private static PrimitiveIterator.OfLong millis(long... values) {
         return Arrays.stream(values).map(v -> v * 1_000_000L).iterator();
     }

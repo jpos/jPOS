@@ -129,9 +129,10 @@ public class ThroughputControl {
                     long now = nanoTimeSource.getAsLong();
                     long elapsed = toMillis(now - start[i]);
                     if (elapsed > period[i]) {
-                        int  allowed = (int) (elapsed * max[i] / period[i]);
+                        // A long idle time must not overflow. The cap still releases a full window.
+                        long allowed = Math.min (elapsed, Integer.MAX_VALUE) * max[i] / period[i];
                         start[i] = now;
-                        cnt[i] = Math.max (cnt[i] - allowed, 0);
+                        cnt[i] = (int) Math.max (cnt[i] - allowed, 0L);
                     }
                 }
             } while (cnt[i] > max[i]);
