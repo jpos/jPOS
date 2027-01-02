@@ -30,7 +30,10 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Map;
 import java.util.Properties;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.jpos.core.Configuration;
 import org.jpos.core.ConfigurationException;
@@ -223,6 +226,40 @@ public class SimpleKeyFileTest {
     }
 
     @Test
+    public void testGetKeysLoadsKeyFileOnce(@TempDir Path tempDir) throws Exception {
+        Path keyFile = tempDir.resolve("keys");
+        writeKeyFile(keyFile, "k1", "k2", "k3");
+        AtomicInteger loads = new AtomicInteger();
+        SimpleKeyFile simpleKeyFile = new SimpleKeyFile() {
+            @Override
+            void load() throws SecureKeyStore.SecureKeyStoreException {
+                loads.incrementAndGet();
+                super.load();
+            }
+        };
+        simpleKeyFile.init(keyFile.toString());
+        loads.set(0);
+
+        Map<String, SecureKey> keys = simpleKeyFile.getKeys();
+
+        assertEquals(Set.of("k1", "k2", "k3"), keys.keySet());
+        assertEquals(1, loads.get(), "key file loads during getKeys()");
+    }
+
+    @Test
+    public void testGetKeysSeesKeysAddedToFileAfterInit(@TempDir Path tempDir) throws Exception {
+        Path keyFile = tempDir.resolve("keys");
+        writeKeyFile(keyFile, "k1");
+        SimpleKeyFile simpleKeyFile = new SimpleKeyFile(keyFile.toString());
+        writeKeyFile(keyFile, "k1", "k2");
+
+        Map<String, SecureKey> keys = simpleKeyFile.getKeys();
+
+        assertEquals(Set.of("k1", "k2"), keys.keySet());
+        assertEquals("ZPK", keys.get("k2").getKeyType());
+    }
+
+    @Test
     public void testSetLogger() throws Throwable {
         Logger logger = Logger.getLogger("testSimpleKeyFileName");
         SimpleKeyFile simpleKeyFile = new SimpleKeyFile();
@@ -282,6 +319,20 @@ public class SimpleKeyFileTest {
             properties.store(out, "test");
         }
         return keyFile;
+    }
+
+    private void writeKeyFile(Path keyFile, String... aliases) throws IOException {
+        Properties properties = new Properties();
+        for (String alias : aliases) {
+            properties.setProperty(alias + ".class", SecureDESKey.class.getName());
+            properties.setProperty(alias + ".key", "0011223344556677");
+            properties.setProperty(alias + ".length", "64");
+            properties.setProperty(alias + ".type", "ZPK");
+            properties.setProperty(alias + ".checkvalue", "000000");
+        }
+        try (OutputStream out = Files.newOutputStream(keyFile)) {
+            properties.store(out, "test");
+        }
     }
 
     public static class UnsupportedKey {

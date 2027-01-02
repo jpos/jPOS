@@ -118,12 +118,26 @@ public class SimpleKeyFile
 
     @Override
     public synchronized SecureKey getKey (String alias) throws SecureKeyStoreException {
+        return getKey(alias, true);
+    }
+
+    /**
+     * Reads the key stored under {@code alias}.
+     *
+     * @param alias key alias
+     * @param reload {@code true} to reload the key file first, {@code false} if
+     *               the caller has already loaded it
+     * @return the key
+     * @throws SecureKeyStoreException if the key cannot be read
+     */
+    private SecureKey getKey (String alias, boolean reload) throws SecureKeyStoreException {
         SecureKey secureKey = null;
         LogEvent evt = logger != null ? new LogEvent(this, "get-key") : null;
         if (evt != null)
             evt.addMessage("alias", alias);
         try {
-            load();
+            if (reload)
+                load();
             String keyClassName = getProperty(alias, "class");
             try {
                 Class.forName(keyClassName, false, SimpleKeyFile.class.getClassLoader())
@@ -246,13 +260,14 @@ public class SimpleKeyFile
     }
 
     @Override
-    public Map<String, SecureKey> getKeys() throws SecureKeyStoreException {
+    public synchronized Map<String, SecureKey> getKeys() throws SecureKeyStoreException {
+        load();
         Map<String, SecureKey> keys = new HashMap<>();
         for (Object k : props.keySet()) {
             String keyStr = (String) k;
             String alias = keyStr.substring(0, keyStr.lastIndexOf('.'));
             if (!keys.containsKey(alias)) {
-                keys.put(alias, getKey(alias));
+                keys.put(alias, getKey(alias, false));
             }
         }
         return keys;
