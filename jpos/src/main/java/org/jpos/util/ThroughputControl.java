@@ -18,7 +18,7 @@
 
 package org.jpos.util;
 
-import java.time.Instant;
+import java.util.function.LongSupplier;
 
 /**
  * ThroughputControl limits the throughput
@@ -45,6 +45,7 @@ public class ThroughputControl {
     private int[] cnt;
     private long[] start;
     private long[] sleep;
+    private final LongSupplier nanoTimeSource;
 
     /**
      * Constructs a throttle limiting throughput to {@code maxTransactions} per period.
@@ -66,7 +67,17 @@ public class ThroughputControl {
      * @param periodInMillis An array of time windows, expressed in milliseconds.
      */
     public ThroughputControl (int[] maxTransactions, int[] periodInMillis) {
+        this (maxTransactions, periodInMillis, System::nanoTime);
+    }
+
+
+
+    /**
+     * Internal constructor that allows injecting a nano time source for tests.
+     */
+    ThroughputControl (int[] maxTransactions, int[] periodInMillis, LongSupplier nanoTimeSource) {
         super();
+        this.nanoTimeSource = nanoTimeSource;
         int l = maxTransactions.length;
         period = new int[l];
         max = new int[l];
@@ -77,7 +88,7 @@ public class ThroughputControl {
             this.max[i]    = maxTransactions[i];
             this.period[i] = periodInMillis[i];
             this.sleep[i]  = pollInterval(periodInMillis[i]);
-            this.start[i]  = Instant.now().toEpochMilli();
+            this.start[i]  = nanoTimeSource.getAsLong();
         }
     }
 
@@ -102,7 +113,7 @@ public class ThroughputControl {
      */
     public long control() {
         boolean delayed = false;
-        long init = Instant.now().toEpochMilli();
+        long init = nanoTimeSource.getAsLong();
         for (int i=0; i<cnt.length; i++) {
             synchronized (this) {
                 cnt[i]++;
@@ -115,9 +126,9 @@ public class ThroughputControl {
                     } catch (InterruptedException e) { }
                 }
                 synchronized (this) {
-                    long now = Instant.now().toEpochMilli();
-                    if (now - start[i] > period[i]) {
-                        long elapsed = now - start[i];
+                    long now = nanoTimeSource.getAsLong();
+                    long elapsed = toMillis(now - start[i]);
+                    if (elapsed > period[i]) {
                         int  allowed = (int) (elapsed * max[i] / period[i]);
                         start[i] = now;
                         cnt[i] = Math.max (cnt[i] - allowed, 0);
@@ -125,7 +136,11 @@ public class ThroughputControl {
                 }
             } while (cnt[i] > max[i]);
         }
-        return delayed ? Instant.now().toEpochMilli() - init : 0L;
+        return delayed ? toMillis(nanoTimeSource.getAsLong() - init) : 0L;
+    }
+
+    private static long toMillis(long nanos) {
+        return nanos / 1_000_000L;
     }
 
     @Override
