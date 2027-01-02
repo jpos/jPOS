@@ -505,7 +505,7 @@ public class JDBMSpace<K,V> extends TimerTask implements Space<K,V>, PersistentS
         }
     }
     public boolean existAny (Object[] keys) {
-        requireOutsideExec();
+        // a non-blocking read, like rdp: inside a callback it reads the callback's transaction
         for (Object key : keys) {
             if (rdp(key) != null)
                 return true;

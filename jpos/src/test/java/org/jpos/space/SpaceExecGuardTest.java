@@ -9,8 +9,10 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.function.Consumer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -88,6 +90,94 @@ class SpaceExecGuardTest {
             }
             assertEquals(1, sp.size("q"));
             assertEquals(Set.of("q"), sp.getKeySet());
+        } finally {
+            sp.close();
+        }
+    }
+
+    @Test
+    void jespaceCallbackCannotCloseCollectOrDumpTheSpace() throws Exception {
+        JESpace<String,Object> sp = new JESpace<>("guard-je", dir.resolve("guard-je").toString());
+        try {
+            sp.out("ready", "saved");
+            List<Consumer<JESpace<String,Object>>> calls = List.of(
+                JESpace::close,
+                JESpace::gc,
+                s -> s.dump(new PrintStream(new ByteArrayOutputStream()), "")
+            );
+            for (var call : calls) {
+                var e = assertThrows(IllegalStateException.class, () -> sp.exec(tx -> {
+                    assertEquals("saved", tx.inp("ready"));
+                    call.accept(sp);
+                    return null;
+                }));
+                assertTrue(e.getMessage().contains("exec callback is running"), e.getMessage());
+                assertEquals("saved", sp.rdp("ready"), "the refused callback changed the space");
+            }
+            sp.out("after", "ok");
+            assertEquals("ok", sp.rdp("after"), "the space is still open");
+        } finally {
+            sp.close();
+        }
+    }
+
+    @Test
+    void jespaceCloseWaitsForARunningCallback() throws Exception {
+        JESpace<String,Object> sp = new JESpace<>("close-waits", dir.resolve("close-waits").toString());
+        var inside = new CountDownLatch(1);
+        var finish = new CountDownLatch(1);
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var callback = pool.submit(() -> sp.exec(tx -> {
+                tx.out("written", "by-callback");
+                inside.countDown();
+                try {
+                    assertTrue(finish.await(10, TimeUnit.SECONDS));
+                } catch (InterruptedException e) {
+                    throw new AssertionError(e);
+                }
+                return null;
+            }));
+            assertTrue(inside.await(10, TimeUnit.SECONDS));
+            var closing = pool.submit(() -> { sp.close(); return null; });
+            assertThrows(TimeoutException.class, () -> closing.get(500, TimeUnit.MILLISECONDS),
+                "close did not wait for the callback");
+            finish.countDown();
+            callback.get(10, TimeUnit.SECONDS);
+            closing.get(10, TimeUnit.SECONDS);
+        }
+        JESpace<String,Object> reopened = new JESpace<>("close-waits", dir.resolve("close-waits").toString());
+        try {
+            assertEquals("by-callback", reopened.rdp("written"), "the callback was committed before the close");
+        } finally {
+            reopened.close();
+        }
+    }
+
+    @Test
+    void jespaceCanBeClosedTwice() throws Exception {
+        JESpace<String,Object> sp = new JESpace<>("close-twice", dir.resolve("close-twice").toString());
+        sp.out("k", "v");
+        sp.close();
+        try (var pool = Executors.newSingleThreadExecutor()) {
+            // on another thread: a second close that blocks cannot be interrupted
+            pool.submit(() -> { sp.close(); return null; }).get(10, TimeUnit.SECONDS);
+        }
+    }
+
+    @Test
+    void jdbmUntimedExistAnyReadsTheCallbackTransaction() {
+        JDBMSpace<String,Object> sp = new JDBMSpace<>("exist-jdbm", dir.resolve("exist-jdbm").toString());
+        try {
+            sp.out("ready", "saved");
+            boolean[] seen = sp.exec(tx -> {
+                boolean before = sp.existAny(new Object[] { "ready" });
+                assertEquals("saved", tx.inp("ready"));
+                return new boolean[] { before, sp.existAny(new Object[] { "ready" }) };
+            });
+            assertTrue(seen[0]);
+            assertFalse(seen[1], "the take made by the callback was not seen");
+            assertThrows(IllegalStateException.class,
+                () -> sp.exec(tx -> sp.existAny(new Object[] { "ready" }, 10)), "the timed form waits, and stays refused");
         } finally {
             sp.close();
         }
